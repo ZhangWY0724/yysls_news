@@ -1,0 +1,9 @@
+bilibili-api-python
+fastapi
+uvicorn[standard]
+httpx
+pillow
+qrcode
+pydantic
+python-multipart
+websockets

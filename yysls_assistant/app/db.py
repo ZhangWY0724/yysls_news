@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Any
+
+from app.config import DB_FILE, ensure_dirs
+
+
+@dataclass
+class UserBinding:
+    qq_id: int
+    access_token: str
+    role_id: str = ""
+    role_name: str = ""
+    role_avatar: str = ""
+    auth_id: str = ""
+    server_id: str = ""
+    token_exp_ts: int = 0
+    token_expires_at: str = ""
+    remind_enabled: bool = True
+    notify_mode: str = "private"  # "private" | "group"
+    notify_group_id: int = 0
+    xinli_reminded: bool = False
+    tili_reminded: bool = False
+    token_reminded: bool = False
+    last_xinli: int = 0
+    last_tili: int = 0
+    last_sync_at: str = ""
+    bound_at: str = ""
+    updated_at: str = ""
+
+    def to_public_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        tok = d.pop("access_token", "")
+        d["token_masked"] = (tok[:12] + "..." + tok[-8:]) if len(tok) > 24 else ("***" if tok else "")
+        return d
+
+
+class Database:
+    """线程安全 SQLite 存储：用户一 QQ 一号绑定、提醒状态机、30 分钟接口缓存"""
+
+    def __init__(self) -> None:
+        ensure_dirs()
+        self._lock = threading.RLock()
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(DB_FILE), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS bindings (
+                    qq_id INTEGER PRIMARY KEY,
+                    access_token TEXT NOT NULL,
+                    role_id TEXT DEFAULT '',
+                    role_name TEXT DEFAULT '',
+                    role_avatar TEXT DEFAULT '',
+                    auth_id TEXT DEFAULT '',
+                    server_id TEXT DEFAULT '',
+                    token_exp_ts INTEGER DEFAULT 0,
+                    token_expires_at TEXT DEFAULT '',
+                    remind_enabled INTEGER DEFAULT 1,
+                    notify_mode TEXT DEFAULT 'private',
+                    notify_group_id INTEGER DEFAULT 0,
+                    xinli_reminded INTEGER DEFAULT 0,
+                    tili_reminded INTEGER DEFAULT 0,
+                    token_reminded INTEGER DEFAULT 0,
+                    last_xinli INTEGER DEFAULT 0,
+                    last_tili INTEGER DEFAULT 0,
+                    last_sync_at TEXT DEFAULT '',
+                    bound_at TEXT DEFAULT '',
+                    updated_at TEXT DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS role_cache (
+                    qq_id INTEGER NOT NULL,
+                    endpoint TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    fetched_at REAL NOT NULL,
+                    PRIMARY KEY (qq_id, endpoint)
+                );
+                """
+            )
+
+    @staticmethod
+    def _row_to_binding(row: sqlite3.Row) -> UserBinding:
+        return UserBinding(
+            qq_id=int(row["qq_id"]),
+            access_token=str(row["access_token"]),
+            role_id=str(row["role_id"] or ""),
+            role_name=str(row["role_name"] or ""),
+            role_avatar=str(row["role_avatar"] or ""),
+            auth_id=str(row["auth_id"] or ""),
+            server_id=str(row["server_id"] or ""),
+            token_exp_ts=int(row["token_exp_ts"] or 0),
+            token_expires_at=str(row["token_expires_at"] or ""),
+            remind_enabled=bool(row["remind_enabled"]),
+            notify_mode=str(row["notify_mode"] or "private"),
+            notify_group_id=int(row["notify_group_id"] or 0),
+            xinli_reminded=bool(row["xinli_reminded"]),
+            tili_reminded=bool(row["tili_reminded"]),
+            token_reminded=bool(row["token_reminded"]),
+            last_xinli=int(row["last_xinli"] or 0),
+            last_tili=int(row["last_tili"] or 0),
+            last_sync_at=str(row["last_sync_at"] or ""),
+            bound_at=str(row["bound_at"] or ""),
+            updated_at=str(row["updated_at"] or ""),
+        )
+
+    def get_binding(self, qq_id: int) -> UserBinding | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM bindings WHERE qq_id = ?", (qq_id,)).fetchone()
+            return self._row_to_binding(row) if row else None
+
+    def list_bindings(self) -> list[UserBinding]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM bindings ORDER BY updated_at DESC").fetchall()
+            return [self._row_to_binding(r) for r in rows]
+
+    def upsert_binding(self, b: UserBinding) -> UserBinding:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        existing = self.get_binding(b.qq_id)
+        if not b.bound_at:
+            b.bound_at = existing.bound_at if existing and existing.bound_at else now
+        b.updated_at = now
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bindings (
+                    qq_id, access_token, role_id, role_name, role_avatar, auth_id, server_id,
+                    token_exp_ts, token_expires_at, remind_enabled, notify_mode, notify_group_id,
+                    xinli_reminded, tili_reminded, token_reminded, last_xinli, last_tili,
+                    last_sync_at, bound_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(qq_id) DO UPDATE SET
+                    access_token=excluded.access_token,
+                    role_id=excluded.role_id,
+                    role_name=excluded.role_name,
+                    role_avatar=excluded.role_avatar,
+                    auth_id=excluded.auth_id,
+                    server_id=excluded.server_id,
+                    token_exp_ts=excluded.token_exp_ts,
+                    token_expires_at=excluded.token_expires_at,
+                    remind_enabled=excluded.remind_enabled,
+                    notify_mode=excluded.notify_mode,
+                    notify_group_id=excluded.notify_group_id,
+                    xinli_reminded=excluded.xinli_reminded,
+                    tili_reminded=excluded.tili_reminded,
+                    token_reminded=excluded.token_reminded,
+                    last_xinli=excluded.last_xinli,
+                    last_tili=excluded.last_tili,
+                    last_sync_at=excluded.last_sync_at,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    b.qq_id,
+                    b.access_token,
+                    b.role_id,
+                    b.role_name,
+                    b.role_avatar,
+                    b.auth_id,
+                    b.server_id,
+                    b.token_exp_ts,
+                    b.token_expires_at,
+                    int(b.remind_enabled),
+                    b.notify_mode,
+                    b.notify_group_id,
+                    int(b.xinli_reminded),
+                    int(b.tili_reminded),
+                    int(b.token_reminded),
+                    b.last_xinli,
+                    b.last_tili,
+                    b.last_sync_at,
+                    b.bound_at,
+                    b.updated_at,
+                ),
+            )
+        return b
+
+    def update_binding_fields(self, qq_id: int, **kwargs: Any) -> UserBinding | None:
+        b = self.get_binding(qq_id)
+        if b is None:
+            return None
+        for k, v in kwargs.items():
+            if hasattr(b, k) and v is not None:
+                setattr(b, k, v)
+        return self.upsert_binding(b)
+
+    def delete_binding(self, qq_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM bindings WHERE qq_id = ?", (qq_id,))
+            conn.execute("DELETE FROM role_cache WHERE qq_id = ?", (qq_id,))
+            return cur.rowcount > 0
+
+    def get_cache(self, qq_id: int, endpoint: str, ttl_seconds: int) -> tuple[dict[str, Any] | None, float]:
+        """返回 (cached_data, fetched_at_ts)，未命中或过期返回 (None, 0.0)"""
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json, fetched_at FROM role_cache WHERE qq_id = ? AND endpoint = ?",
+                (qq_id, endpoint),
+            ).fetchone()
+            if not row:
+                return None, 0.0
+            fetched_at = float(row["fetched_at"])
+            if time.time() - fetched_at > ttl_seconds:
+                return None, fetched_at
+            try:
+                return json.loads(row["payload_json"]), fetched_at
+            except Exception:
+                return None, 0.0
+
+    def set_cache(self, qq_id: int, endpoint: str, payload: dict[str, Any]) -> float:
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO role_cache (qq_id, endpoint, payload_json, fetched_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(qq_id, endpoint) DO UPDATE SET
+                    payload_json=excluded.payload_json,
+                    fetched_at=excluded.fetched_at
+                """,
+                (qq_id, endpoint, json.dumps(payload, ensure_ascii=False), now),
+            )
+        return now
+
+    def clear_cache(self, qq_id: int | None = None) -> None:
+        with self._lock, self._connect() as conn:
+            if qq_id is None:
+                conn.execute("DELETE FROM role_cache")
+            else:
+                conn.execute("DELETE FROM role_cache WHERE qq_id = ?", (qq_id,))
+
+    def list_latest_regional_snapshots(self) -> list[tuple[UserBinding, dict[str, Any], float]]:
+        """读取所有已绑定用户本地最近缓存的 regional_data 快照（不校验 TTL，避免排行触发批量请求）"""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT b.*, c.payload_json, c.fetched_at
+                FROM bindings b
+                LEFT JOIN role_cache c
+                  ON b.qq_id = c.qq_id AND c.endpoint = 'regional_data'
+                """
+            ).fetchall()
+            result: list[tuple[UserBinding, dict[str, Any], float]] = []
+            for r in rows:
+                binding = self._row_to_binding(r)
+                payload: dict[str, Any] = {}
+                fetched_at = float(r["fetched_at"] or 0.0)
+                if r["payload_json"]:
+                    try:
+                        parsed = json.loads(r["payload_json"])
+                        if isinstance(parsed, dict):
+                            payload = parsed
+                    except Exception:
+                        payload = {}
+                result.append((binding, payload, fetched_at))
+            return result
+
+
+db = Database()

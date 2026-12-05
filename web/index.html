@@ -1,0 +1,2342 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>B站动态监控与拼图转发</title>
+  <style>
+    :root {
+      --pink: #FB7299;
+      --pink-hover: #f25d8e;
+      --pink-soft: #fff0f4;
+      --blue: #00AEEC;
+      --bg: #F4F5F7;
+      --sidebar: #FFFFFF;
+      --card: #FFFFFF;
+      --text: #18191C;
+      --sub: #61666D;
+      --muted: #9499A0;
+      --border: #E3E5E7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Microsoft YaHei", "PingFang SC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    .layout { display: flex; min-height: 100vh; }
+
+    /* 左侧导航栏 */
+    .sidebar {
+      width: 232px;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      position: fixed;
+      inset: 0 auto 0 0;
+      z-index: 30;
+    }
+    .brand {
+      padding: 20px 20px 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 16px;
+      font-weight: 700;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--pink);
+      flex-shrink: 0;
+    }
+    .nav {
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--sub);
+      transition: all 0.15s;
+      border: none;
+      background: transparent;
+      text-align: left;
+      width: 100%;
+    }
+    .nav-item:hover { background: #f6f7f8; color: var(--text); }
+    .nav-item.active { background: var(--pink-soft); color: var(--pink); }
+    .nav-count {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: #f1f2f3;
+      color: var(--sub);
+    }
+    .nav-item.active .nav-count { background: #ffdce7; color: var(--pink); }
+
+    .sidebar-user {
+      margin: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #fafafa;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .sidebar-user:hover { background: #f1f2f3; }
+
+    /* 右侧主内容 */
+    .main {
+      margin-left: 232px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .topbar {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .page-title { font-size: 17px; font-weight: 700; margin: 0; }
+    .topbar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .content { padding: 20px 28px 36px; width: 100%; max-width: none; }
+    .page { display: none; }
+    .page.active { display: block; }
+
+    /* 宽屏双栏仪表盘网格 */
+    .split-2 {
+      display: grid;
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+    .split-equal {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+    .split-account {
+      display: grid;
+      grid-template-columns: 420px minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+    .code-preview {
+      margin: 0;
+      padding: 14px;
+      border-radius: 10px;
+      background: #18191c;
+      color: #e5e7eb;
+      font-family: Consolas, Monaco, monospace;
+      font-size: 12px;
+      line-height: 1.6;
+      overflow-x: auto;
+      white-space: pre;
+    }
+    @media (max-width: 1120px) {
+      .split-2, .split-equal, .split-account { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 860px) {
+      .layout { flex-direction: column; }
+      .sidebar {
+        position: static;
+        width: 100%;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .nav { flex-direction: row; overflow-x: auto; padding: 8px 12px; }
+      .nav-item { width: auto; white-space: nowrap; }
+      .sidebar-user { display: none; }
+      .main { margin-left: 0; }
+      .content { padding: 16px; }
+    }
+
+    /* 通用组件 */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 18px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .card-head h3 { margin: 0; font-size: 15px; }
+
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .stats-row-4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 760px) {
+      .stats-row, .stats-row-4 { grid-template-columns: repeat(2, 1fr); }
+    }
+    .stat-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); }
+    .stat-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge.ok { background: #dcfce7; color: #15803d; }
+    .badge.off { background: #f1f5f9; color: var(--sub); }
+    .badge.warn { background: #fef3c7; color: #b45309; }
+    .badge.info { background: #e0f2fe; color: #0369a1; }
+    .badge.err { background: #fee2e2; color: #b91c1c; }
+    .badge.type { background: #fff0f4; color: var(--pink); }
+
+    .btn {
+      border: none;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .btn-primary { background: var(--pink); color: #fff; }
+    .btn-primary:hover { background: var(--pink-hover); }
+    .btn-blue { background: var(--blue); color: #fff; }
+    .btn-blue:hover { opacity: 0.9; }
+    .btn-ghost { background: #f1f2f3; color: var(--text); }
+    .btn-ghost:hover { background: #e3e5e7; }
+    .btn-danger { background: #fee2e2; color: #b91c1c; }
+    .btn-danger:hover { background: #fecaca; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .avatar {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      object-fit: cover;
+      background: #e5e7eb;
+      flex-shrink: 0;
+    }
+    .avatar-sm { width: 34px; height: 34px; }
+    .avatar-lg { width: 64px; height: 64px; }
+
+    .sub-tabs {
+      display: inline-flex;
+      background: #f1f2f3;
+      padding: 3px;
+      border-radius: 9px;
+      gap: 4px;
+    }
+    .sub-tab {
+      border: none;
+      background: transparent;
+      padding: 6px 14px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--sub);
+      cursor: pointer;
+    }
+    .sub-tab.active { background: #fff; color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+
+    .field { margin-bottom: 14px; }
+    .field label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--sub);
+      margin-bottom: 6px;
+    }
+    input[type="text"], input[type="number"], input[type="password"], select, textarea {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+      background: #fff;
+      height: 38px;
+    }
+    textarea { height: auto; min-height: 76px; resize: vertical; }
+    input:focus, select:focus, textarea:focus { border-color: var(--blue); }
+    .settings-tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .settings-tab {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--sub);
+      padding: 8px 16px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: all 0.15s;
+    }
+    .settings-tab:hover { background: #f8fafc; color: var(--text); }
+    .settings-tab.active {
+      background: var(--pink-soft);
+      color: var(--pink);
+      border-color: #fbcfe8;
+    }
+    .settings-pane { display: none; }
+    .settings-pane.active { display: block; }
+    .form-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+    @media (max-width: 680px) {
+      .form-grid-2 { grid-template-columns: 1fr; }
+    }
+    .row { display: flex; gap: 10px; align-items: center; }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      margin-bottom: 10px;
+      cursor: pointer;
+    }
+
+    /* 监控列表 & 关注列表 */
+    .target-list { display: flex; flex-direction: column; gap: 10px; }
+    .target-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fcfcfd;
+    }
+    .target-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .target-name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .target-meta { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .target-ops { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; }
+
+    .follow-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+      max-height: calc(100vh - 340px);
+      min-height: 260px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .follow-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #fff;
+    }
+    .follow-card .target-info { flex: 1; min-width: 0; }
+
+    /* 识别记录与基线列表 */
+    .filter-bar {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .filter-bar select { width: auto; min-width: 150px; }
+    .filter-bar input { flex: 1; min-width: 200px; }
+
+    .record-list { display: flex; flex-direction: column; gap: 10px; }
+    .record-row {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: #fcfcfd;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    @media (max-width: 780px) {
+      .record-row { flex-direction: column; align-items: flex-start; }
+    }
+    .record-main { flex: 1; min-width: 0; }
+    .record-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 4px;
+    }
+    .record-author { font-weight: 700; font-size: 14px; color: var(--text); }
+    .record-summary {
+      font-size: 13px;
+      color: var(--sub);
+      margin-bottom: 4px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
+    .record-meta {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .record-ops {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    /* 登录账号区 */
+    .account-profile {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding: 16px;
+      border-radius: 12px;
+      background: #fafafa;
+      border: 1px solid var(--border);
+    }
+    .qr-wrap {
+      margin-top: 14px;
+      text-align: center;
+      padding: 20px;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      background: #fcfcfd;
+    }
+    .qr-wrap img {
+      width: 200px;
+      height: 200px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+    }
+
+    /* 日志 */
+    .logs-box {
+      height: calc(100vh - 210px);
+      min-height: 360px;
+      overflow-y: auto;
+      font-family: Consolas, Monaco, monospace;
+      font-size: 12px;
+      background: #18191c;
+      color: #e5e7eb;
+      padding: 12px 14px;
+      border-radius: 10px;
+    }
+    .log-line { margin-bottom: 5px; word-break: break-all; }
+    .log-ERROR { color: #fca5a5; }
+    .log-WARN { color: #fcd34d; }
+    .log-INFO { color: #93c5fd; }
+
+    .muted { color: var(--muted); font-size: 12px; }
+    .toast {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      background: #18191c;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      opacity: 0;
+      transform: translateY(10px);
+      transition: all 0.2s;
+      pointer-events: none;
+      z-index: 100;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    /* 拼图预览弹窗 */
+    .modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 90;
+      padding: 20px;
+    }
+    .modal.show { display: flex; }
+    .modal-inner {
+      max-width: 92vw;
+      max-height: 92vh;
+      background: #fff;
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      width: 800px;
+    }
+    .modal-head {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #fafafa;
+    }
+    .modal-body {
+      overflow: auto;
+      padding: 14px;
+      background: #f1f2f3;
+      text-align: center;
+    }
+    .modal-body img {
+      display: inline-block;
+      max-width: 100%;
+      height: auto;
+      border-radius: 8px;
+    }
+
+    /* QQBot 验证码与绑定列表 */
+    .bind-code-box {
+      margin-top: 12px;
+      padding: 14px 16px;
+      border: 1px dashed var(--blue);
+      border-radius: 10px;
+      background: #f0f9ff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .bind-code-num {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: 6px;
+      color: var(--text);
+      font-family: Consolas, Monaco, monospace;
+    }
+    .binding-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+    .binding-item {
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 12px;
+      background: #fcfcfd;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .push-target-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 12px 0;
+      max-height: 320px;
+      overflow-y: auto;
+    }
+    .push-target-opt {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: #fff;
+      cursor: pointer;
+    }
+    .push-target-opt:hover { background: #f8fafc; }
+    .sl-group-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+    .sl-group-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: #fcfcfd;
+      cursor: pointer;
+      user-select: none;
+    }
+    .sl-group-card:hover { background: #f8fafc; }
+    .sl-group-card.checked { border-color: #86efac; background: #f0fdf4; }
+    .sl-group-card input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <!-- 左侧导航栏 -->
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>B站动态监控</span>
+      </div>
+      <nav class="nav">
+        <button class="nav-item active" data-page="monitor" onclick="switchPage('monitor')">
+          <span>监控管理</span>
+          <span class="nav-count" id="navTargetCount">0</span>
+        </button>
+        <button class="nav-item" data-page="records" onclick="switchPage('records')">
+          <span>识别记录与基线</span>
+          <span class="nav-count" id="navRecordCount">0</span>
+        </button>
+        <button class="nav-item" data-page="settings" onclick="switchPage('settings')">
+          <span>推送与设置</span>
+        </button>
+        <button class="nav-item" data-page="account" onclick="switchPage('account')">
+          <span>账号与日志</span>
+        </button>
+      </nav>
+      <div class="sidebar-user" id="sidebarUser" onclick="switchPage('account')">
+        <div class="muted">加载账号状态...</div>
+      </div>
+    </aside>
+
+    <!-- 右侧主区 -->
+    <div class="main">
+      <header class="topbar">
+        <h1 class="page-title" id="pageTitle">监控管理</h1>
+        <div class="topbar-actions">
+          <span id="monitorBadge" class="badge off">监控已停止</span>
+          <button id="toggleMonitorBtn" class="btn btn-primary" onclick="toggleMonitor()">开启监控</button>
+          <button class="btn btn-ghost" onclick="pollNow()">立即检查一次</button>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- 页面 1：监控管理 -->
+        <section id="page-monitor" class="page active">
+          <div class="stats-row">
+            <div class="stat-box">
+              <div class="stat-label">已监控 UP 主</div>
+              <div class="stat-val" id="statTargets">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">轮询间隔</div>
+              <div class="stat-val" id="statInterval">60 秒</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">上次检查时间</div>
+              <div class="stat-val" style="font-size:15px;margin-top:8px;" id="lastCheckText">尚未检查</div>
+            </div>
+          </div>
+
+          <div class="split-2">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-head">
+                <h3>正在监控的 UP 主</h3>
+                <span class="muted">按发布时间识别，自动避开旧置顶</span>
+              </div>
+              <div id="targetList" class="target-list"></div>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-head">
+                <h3>添加监控 UP 主</h3>
+                <div class="sub-tabs">
+                  <button id="tabFollow" class="sub-tab active" onclick="switchAddMode('follow')">从我的关注选择</button>
+                  <button id="tabManual" class="sub-tab" onclick="switchAddMode('manual')">手动输入 UID</button>
+                </div>
+              </div>
+
+              <div id="addModeFollow">
+                <div id="followNotLoggedIn" style="display:none;padding:12px 0;">
+                  <span class="muted">登录后可自动读取当前账号关注的 UP 主并一键添加监控。</span>
+                  <button class="btn btn-primary btn-sm" style="margin-left:10px;" onclick="switchPage('account')">去扫码登录</button>
+                </div>
+                <div id="followLoggedIn" style="display:none;">
+                  <div class="row" style="flex-wrap:wrap;">
+                    <input id="followSearch" type="text" placeholder="搜索关注列表中的 UP 主昵称或 UID..." style="flex:1;min-width:180px;" oninput="renderFollowings()" />
+                    <button class="btn btn-ghost btn-sm" onclick="loadFollowings(1, true)">刷新关注</button>
+                  </div>
+                  <div id="followGrid" class="follow-grid"></div>
+                  <div class="row" style="justify-content:space-between;margin-top:12px;">
+                    <span class="muted" id="followPageInfo"></span>
+                    <div class="row">
+                      <button id="followPrevBtn" class="btn btn-ghost btn-sm" onclick="changeFollowPage(-1)">上一页</button>
+                      <button id="followNextBtn" class="btn btn-ghost btn-sm" onclick="changeFollowPage(1)">下一页</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="addModeManual" style="display:none;">
+                <div class="field">
+                  <label for="newUid">B站 UP 主 UID</label>
+                  <input id="newUid" type="number" placeholder="输入 B站 UP 主 UID，例如 1567141152" />
+                </div>
+                <label class="checkbox-row">
+                  <input id="newIncludeForward" type="checkbox" checked />
+                  <span>包含转发动态</span>
+                </label>
+                <button class="btn btn-primary" onclick="addTargetManual()">添加到监控列表</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 页面 2：识别记录与基线 -->
+        <section id="page-records" class="page">
+          <div class="stats-row-4">
+            <div class="stat-box">
+              <div class="stat-label">防重记录总数</div>
+              <div class="stat-val" id="recStatTotal">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">基线防重（不推送）</div>
+              <div class="stat-val" id="recStatBaseline">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">已推送成功</div>
+              <div class="stat-val" style="color:#15803d;" id="recStatPushed">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">已识别 / 推送失败</div>
+              <div class="stat-val" style="color:#b45309;" id="recStatPending">0</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>已识别动态与基线列表</h3>
+              <div class="row">
+                <button class="btn btn-ghost btn-sm" onclick="loadRecords()">刷新列表</button>
+                <button class="btn btn-danger btn-sm" onclick="clearFilteredBaseline()">清空当前基线</button>
+              </div>
+            </div>
+
+            <div class="filter-bar">
+              <select id="filterUid" onchange="loadRecords()">
+                <option value="">全部 UP 主</option>
+              </select>
+              <select id="filterStatus" onchange="loadRecords()">
+                <option value="">全部状态</option>
+                <option value="pushed">已推送</option>
+                <option value="detected">已识别（未推）</option>
+                <option value="push_failed">推送失败</option>
+                <option value="baseline">基线防重</option>
+                <option value="ignored">已忽略</option>
+              </select>
+              <input id="filterKeyword" type="text" placeholder="搜索动态摘要、UP主或动态ID..." oninput="debounceLoadRecords()" />
+            </div>
+
+            <div id="recordList" class="record-list"></div>
+          </div>
+        </section>
+
+        <!-- 页面 3：推送与设置（页签切换） -->
+        <section id="page-settings" class="page">
+          <div class="settings-tabs">
+            <button id="stab-snowluma" class="settings-tab active" onclick="switchSettingsTab('snowluma')">
+              <span>SnowLuma (OneBot)</span>
+              <span id="slTabBadge" class="badge off">未连接</span>
+            </button>
+            <button id="stab-qqbot" class="settings-tab" onclick="switchSettingsTab('qqbot')">
+              <span>QQBot 官方机器人</span>
+              <span id="qqbotTabBadge" class="badge off">未连接</span>
+            </button>
+            <button id="stab-webhook" class="settings-tab" onclick="switchSettingsTab('webhook')">
+              <span>Webhook 推送</span>
+              <span id="webhookTabBadge" class="badge off">未启用</span>
+            </button>
+            <button id="stab-basic" class="settings-tab" onclick="switchSettingsTab('basic')">
+              <span>监控基础参数</span>
+            </button>
+          </div>
+
+          <!-- 页签 0：SnowLuma (OneBot v11) 推送（左右双栏） -->
+          <div id="spane-snowluma" class="settings-pane active">
+            <div class="split-equal">
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-head">
+                  <h3>SnowLuma OneBot v11 连接配置</h3>
+                  <span id="slBadge" class="badge off">未连接</span>
+                </div>
+                <label class="checkbox-row">
+                  <input id="slEnabled" type="checkbox" />
+                  <span>启用 SnowLuma 自动推送（推送动态拼图到右侧已勾选的 QQ 群/私聊）</span>
+                </label>
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="slMode">WebSocket 接入模式</label>
+                    <select id="slMode">
+                      <option value="forward_ws">正向 WS（主动连 SnowLuma）</option>
+                      <option value="reverse_ws">反向 WS（SnowLuma 连 /onebot/ws）</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="slInterval">多目标推送间隔（秒）</label>
+                    <input id="slInterval" type="number" step="0.5" min="0.5" max="15" value="2.0" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="slWsUrl">正向 WebSocket 地址（SnowLuma OneBot WS）</label>
+                  <input id="slWsUrl" type="text" placeholder="ws://127.0.0.1:3001" />
+                </div>
+                <div class="field">
+                  <label for="slHttpUrl">备用 HTTP API 地址（可选，WS 已连时优先直走 WS）</label>
+                  <input id="slHttpUrl" type="text" placeholder="留空即可，仅 WS 未连接时兜底" />
+                </div>
+                <div class="field">
+                  <label for="slToken">Access Token（鉴权密钥，如未设置留空）</label>
+                  <input id="slToken" type="password" placeholder="可选" />
+                </div>
+                <div class="row" style="gap:18px;flex-wrap:wrap;margin-bottom:14px;">
+                  <label class="checkbox-row" style="margin:0;">
+                    <input id="slAutoConnect" type="checkbox" checked />
+                    <span>启动服务时自动连接</span>
+                  </label>
+                  <label class="checkbox-row" style="margin:0;">
+                    <input id="slIncludeText" type="checkbox" checked />
+                    <span>推送拼图时附带作者摘要与动态原链接</span>
+                  </label>
+                </div>
+                <div class="row" style="flex-wrap:wrap;">
+                  <button class="btn btn-primary" onclick="saveAndConnectSnowLuma()">保存并连接 SnowLuma</button>
+                  <button class="btn btn-ghost" onclick="saveSettings()">仅保存配置</button>
+                  <button id="slDisconnectBtn" class="btn btn-danger" style="display:none;" onclick="disconnectSnowLuma()">断开连接</button>
+                </div>
+                <div id="slErrText" class="muted" style="color:#b91c1c;margin-top:8px;display:none;"></div>
+              </div>
+
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-head" style="margin-bottom:8px;">
+                  <div>
+                    <h3>推送目标群聊 / 私聊管理</h3>
+                    <div id="slGroupStats" class="muted" style="margin-top:2px;">连接 SnowLuma 后会自动拉取全部 QQ 群聊</div>
+                  </div>
+                  <div class="row" style="gap:6px;">
+                    <button class="btn btn-ghost btn-sm" onclick="refreshSLGroups()">刷新群列表</button>
+                    <button class="btn btn-primary btn-sm" onclick="saveSLTargets()">保存推送目标</button>
+                  </div>
+                </div>
+
+                <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px;">
+                  <input id="slGroupSearch" type="text" placeholder="搜索群名称或群号..." style="flex:1;min-width:150px;" oninput="renderSLTargetList()" />
+                  <select id="slManualType" style="width:94px;">
+                    <option value="group">QQ群</option>
+                    <option value="private">私聊QQ</option>
+                  </select>
+                  <input id="slManualId" type="number" placeholder="手动输入号码" style="width:130px;" />
+                  <button class="btn btn-ghost btn-sm" onclick="addManualSLTarget()">添加</button>
+                </div>
+
+                <div id="slTargetList" class="sl-group-grid">
+                  <div class="muted" style="padding:10px 2px;">暂未加载群聊列表，连接 SnowLuma 后点击「刷新群列表」。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 页签 1：QQBot 机器人（左右双栏） -->
+          <div id="spane-qqbot" class="settings-pane">
+            <div class="split-equal">
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-head">
+                  <h3>QQ 官方机器人配置（API v2 长连接）</h3>
+                  <span id="qqbotBadge" class="badge off">未连接</span>
+                </div>
+                <label class="checkbox-row">
+                  <input id="qqbotEnabled" type="checkbox" />
+                  <span>启用 QQBot 自动推送（推送至右侧已启用的群聊/私聊）</span>
+                </label>
+                <div class="field">
+                  <label for="qqbotAppId">机器人 AppID</label>
+                  <input id="qqbotAppId" type="text" placeholder="在 QQ 开放平台获取的 AppID" />
+                </div>
+                <div class="field">
+                  <label for="qqbotSecret">机器人 AppSecret (ClientSecret)</label>
+                  <input id="qqbotSecret" type="password" placeholder="在 QQ 开放平台获取的 AppSecret" />
+                </div>
+                <div class="row" style="gap:18px;flex-wrap:wrap;margin-bottom:14px;">
+                  <label class="checkbox-row" style="margin:0;">
+                    <input id="qqbotSandbox" type="checkbox" />
+                    <span>沙箱环境（Sandbox）</span>
+                  </label>
+                  <label class="checkbox-row" style="margin:0;">
+                    <input id="qqbotAutoConnect" type="checkbox" checked />
+                    <span>启动服务时自动建立长连接</span>
+                  </label>
+                </div>
+                <div class="row" style="flex-wrap:wrap;">
+                  <button class="btn btn-primary" onclick="saveAndConnectQQBot()">保存并连接 QQBot</button>
+                  <button class="btn btn-ghost" onclick="saveSettings()">仅保存配置</button>
+                  <button id="qqbotDisconnectBtn" class="btn btn-danger" style="display:none;" onclick="disconnectQQBot()">断开连接</button>
+                </div>
+                <div id="qqbotErrText" class="muted" style="color:#b91c1c;margin-top:8px;display:none;"></div>
+              </div>
+
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-head" style="margin-bottom:8px;">
+                  <h3>群聊 / 个人聊天绑定（6 位验证码）</h3>
+                  <button class="btn btn-blue btn-sm" onclick="generateQQBindCode()">生成 6 位绑定验证码</button>
+                </div>
+                <div class="muted">连接上 QQBot 后，生成验证码并在目标 <b>QQ 群中 @机器人 发送验证码</b>，或 <b>私聊机器人发送验证码</b>，监听到后将自动完成绑定。</div>
+
+                <div id="qqBindCodeBox" class="bind-code-box" style="display:none;">
+                  <div>
+                    <div class="muted">请在 QQ 群 @机器人 或私聊机器人发送以下 6 位验证码：</div>
+                    <div id="qqBindCodeNum" class="bind-code-num">------</div>
+                  </div>
+                  <div style="text-align:right;">
+                    <div id="qqBindExpire" class="badge info">剩余 300 秒</div>
+                    <div class="muted" style="margin-top:4px;">正在实时监听绑定消息...</div>
+                  </div>
+                </div>
+
+                <div id="qqBindingList" class="binding-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 页签 2：Webhook 推送（左右双栏） -->
+          <div id="spane-webhook" class="settings-pane">
+            <div class="split-2">
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-head">
+                  <h3>Webhook 推送配置</h3>
+                </div>
+                <label class="checkbox-row">
+                  <input id="webhookEnabled" type="checkbox" />
+                  <span>启用 Webhook 自动推送</span>
+                </label>
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="webhookUrl">Webhook URL</label>
+                    <input id="webhookUrl" type="text" placeholder="https://example.com/webhook" />
+                  </div>
+                  <div class="field">
+                    <label for="webhookMode">推送数据格式</label>
+                    <select id="webhookMode">
+                      <option value="json">JSON（含动态元数据 + image_base64）</option>
+                      <option value="multipart">Multipart 表单（直接上传 PNG 文件 + payload JSON）</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="webhookHeaders">自定义请求头（JSON，可选）</label>
+                  <textarea id="webhookHeaders" rows="3" placeholder='{"Authorization": "Bearer xxx"}'></textarea>
+                </div>
+                <div class="row">
+                  <button class="btn btn-primary" onclick="saveSettings()">保存配置</button>
+                  <button class="btn btn-blue" onclick="testWebhook()">发送测试推送</button>
+                </div>
+              </div>
+
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-head">
+                  <h3>推送数据格式参考</h3>
+                </div>
+                <div class="muted" style="margin-bottom:10px;">JSON 模式将直接 POST 如下结构；Multipart 模式则通过 <code>image</code> 文件字段上传 PNG，并通过 <code>payload</code> 字段附带元数据 JSON。</div>
+                <pre class="code-preview">{
+  "event": "bilibili.dynamic.new",
+  "dynamic": {
+    "id": "1257600784033382405",
+    "url": "https://t.bilibili.com/...",
+    "pub_time": "2026-12-03 10:00",
+    "title": "动态标题",
+    "text": "正文摘要..."
+  },
+  "author": { "uid": 1567141152, "name": "UP主" },
+  "image_mime": "image/png",
+  "image_base64": "iVBORw0KGgo..."
+}</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- 页签 3：监控基础参数 -->
+          <div id="spane-basic" class="settings-pane">
+            <div class="card">
+              <div class="card-head">
+                <h3>监控基础参数</h3>
+              </div>
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="pollInterval">轮询间隔（秒，建议 60~180）</label>
+                  <input id="pollInterval" type="number" min="10" max="3600" value="60" />
+                </div>
+                <div class="field" style="display:flex;align-items:flex-end;">
+                  <label class="checkbox-row" style="margin-bottom:8px;">
+                    <input id="skipInitialPush" type="checkbox" checked />
+                    <span>首次监控某个 UP 主时自动将历史动态录入基线并跳过推送（防刷屏）</span>
+                  </label>
+                </div>
+              </div>
+              <button class="btn btn-primary" onclick="saveSettings()">保存基础参数</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 页面 4：账号与日志（左右双栏） -->
+        <section id="page-account" class="page">
+          <div class="split-account">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-head">
+                <h3>B站账号状态</h3>
+                <span id="loginBadge" class="badge off">未登录</span>
+              </div>
+
+              <div id="loggedInPanel" style="display:none;">
+                <div class="account-profile" style="flex-direction:column;align-items:flex-start;">
+                  <div class="row" style="gap:14px;">
+                    <img id="accAvatar" class="avatar avatar-lg" src="" referrerpolicy="no-referrer" alt="avatar" />
+                    <div>
+                      <div id="accName" style="font-size:17px;font-weight:700;"></div>
+                      <div id="accMeta" class="muted" style="margin-top:2px;"></div>
+                      <div id="accSign" class="muted" style="margin-top:4px;"></div>
+                    </div>
+                  </div>
+                  <div class="row" style="width:100%;justify-content:flex-end;">
+                    <button class="btn btn-ghost btn-sm" onclick="switchAccount()">切换账号</button>
+                    <button class="btn btn-danger btn-sm" onclick="logout()">退出登录</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="loggedOutPanel" style="display:none;">
+                <p id="loginHint" class="muted" style="margin-top:0;">请使用哔哩哔哩 App 扫码登录，登录后可稳定拉取动态并快速选择关注列表中的 UP 主。</p>
+                <button id="genQrBtn" class="btn btn-primary" onclick="startQrLogin()">生成登录二维码</button>
+                <div id="qrWrap" class="qr-wrap" style="display:none;">
+                  <img id="qrImg" src="" alt="登录二维码" />
+                  <div id="qrStatus" style="margin-top:10px;font-size:13px;color:var(--sub);">等待扫码...</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-head">
+                <h3>系统运行日志</h3>
+                <button class="btn btn-ghost btn-sm" onclick="loadLogs()">刷新日志</button>
+              </div>
+              <div id="logsBox" class="logs-box"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- 按需拼图预览弹窗 -->
+  <div id="imgModal" class="modal" onclick="closeModal()">
+    <div class="modal-inner" onclick="event.stopPropagation()">
+      <div class="modal-head">
+        <div style="min-width:0;">
+          <div id="modalTitle" style="font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">拼图预览</div>
+        </div>
+        <div class="row">
+          <button id="modalRegenBtn" class="btn btn-ghost btn-sm" onclick="regenerateModalPreview()">重新生成</button>
+          <button id="modalPushBtn" class="btn btn-blue btn-sm" onclick="openPushModalFromPreview()">手动推送</button>
+          <button class="btn btn-ghost btn-sm" onclick="closeModal()">关闭</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <img id="modalImg" src="" alt="拼图预览" />
+      </div>
+    </div>
+  </div>
+
+  <!-- 按需推送目标选择弹窗 -->
+  <div id="pushModal" class="modal" onclick="closePushModal()">
+    <div class="modal-inner" style="width:520px;" onclick="event.stopPropagation()">
+      <div class="modal-head">
+        <div style="font-weight:700;font-size:15px;">选择推送目标（按需推送）</div>
+        <button class="btn btn-ghost btn-sm" onclick="closePushModal()">关闭</button>
+      </div>
+      <div style="padding:16px 18px;background:#fff;">
+        <div id="pushModalDesc" class="muted" style="margin-bottom:10px;"></div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-ghost btn-sm" onclick="selectPushPreset('enabled')">全选已启用</button>
+          <button class="btn btn-ghost btn-sm" onclick="selectPushPreset('snowluma')">仅 SnowLuma</button>
+          <button class="btn btn-ghost btn-sm" onclick="selectPushPreset('webhook')">仅 Webhook</button>
+          <button class="btn btn-ghost btn-sm" onclick="selectPushPreset('qqbot')">仅 QQBot</button>
+          <button class="btn btn-ghost btn-sm" onclick="selectPushPreset('none')">清空勾选</button>
+        </div>
+        <div id="pushTargetList" class="push-target-list"></div>
+        <div class="row" style="justify-content:flex-end;margin-top:12px;">
+          <button class="btn btn-ghost" onclick="closePushModal()">取消</button>
+          <button id="confirmPushBtn" class="btn btn-primary" onclick="confirmPushRecord()">确认推送</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const PAGE_TITLES = {
+      monitor: "监控管理",
+      records: "识别记录与基线",
+      settings: "推送与设置",
+      account: "账号与日志",
+    };
+
+    const STATUS_META = {
+      pushed: { label: "已推送", cls: "ok" },
+      detected: { label: "已识别", cls: "info" },
+      push_failed: { label: "推送失败", cls: "err" },
+      baseline: { label: "基线防重", cls: "off" },
+      ignored: { label: "已忽略", cls: "warn" },
+    };
+
+    let currentConfig = null;
+    let recordCounts = {};
+    let qqbotStatus = {};
+    let snowlumaStatus = {};
+    let slGroupState = { groups: [], updatedAt: "", selected: new Map(), dirty: false };
+    let isLoggedIn = false;
+    let qrPollTimer = null;
+    let qqBindPollTimer = null;
+    let followState = { items: [], total: 0, pn: 1, ps: 50, loaded: false };
+    let modalDynamicId = "";
+    let modalRecordLabel = "";
+    let pushTargetDynamicId = "";
+    let searchTimer = null;
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    async function api(path, options = {}) {
+      const resp = await fetch(path, {
+        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+        ...options,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || data.message || `请求失败 (${resp.status})`);
+      }
+      return data;
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function switchPage(page) {
+      document.querySelectorAll(".page").forEach(el => el.classList.remove("active"));
+      document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
+      const targetPage = document.getElementById("page-" + page);
+      const targetNav = document.querySelector(`.nav-item[data-page="${page}"]`);
+      if (targetPage) targetPage.classList.add("active");
+      if (targetNav) targetNav.classList.add("active");
+      document.getElementById("pageTitle").textContent = PAGE_TITLES[page] || "";
+      if (page === "records") loadRecords();
+      if (page === "account") loadLogs();
+    }
+
+    function switchAddMode(mode) {
+      document.getElementById("tabFollow").classList.toggle("active", mode === "follow");
+      document.getElementById("tabManual").classList.toggle("active", mode === "manual");
+      document.getElementById("addModeFollow").style.display = mode === "follow" ? "block" : "none";
+      document.getElementById("addModeManual").style.display = mode === "manual" ? "block" : "none";
+    }
+
+    function switchSettingsTab(tab) {
+      document.querySelectorAll(".settings-tab").forEach(el => el.classList.remove("active"));
+      document.querySelectorAll(".settings-pane").forEach(el => el.classList.remove("active"));
+      const tabBtn = document.getElementById("stab-" + tab);
+      const pane = document.getElementById("spane-" + tab);
+      if (tabBtn) tabBtn.classList.add("active");
+      if (pane) pane.classList.add("active");
+    }
+
+    function openPreviewModal(rec) {
+      modalDynamicId = rec.dynamic_id;
+      modalRecordLabel = `${rec.author_name || ""} · ${rec.pub_time || ""}`;
+      document.getElementById("modalTitle").textContent = `${modalRecordLabel} (${rec.dynamic_id})`;
+      document.getElementById("modalImg").src = `/renders/${rec.image_filename}?t=${Date.now()}`;
+      document.getElementById("imgModal").classList.add("show");
+    }
+
+    function closeModal() {
+      document.getElementById("imgModal").classList.remove("show");
+    }
+
+    async function regenerateModalPreview() {
+      if (!modalDynamicId) return;
+      await previewRecord(modalDynamicId, true);
+    }
+
+    function openPushModalFromPreview() {
+      if (!modalDynamicId) return;
+      openPushModal(modalDynamicId, modalRecordLabel);
+    }
+
+    function syncFilterUidOptions(targets) {
+      const sel = document.getElementById("filterUid");
+      const current = sel.value;
+      const opts = [`<option value="">全部 UP 主</option>`];
+      for (const t of targets) {
+        opts.push(`<option value="${t.uid}">${escapeHtml(t.name || ("UID:" + t.uid))} (${t.uid})</option>`);
+      }
+      sel.innerHTML = opts.join("");
+      sel.value = current;
+    }
+
+    async function loadStatus() {
+      try {
+        const data = await api("/api/status");
+        currentConfig = data.config;
+        recordCounts = data.record_counts || {};
+        const targets = data.config.targets || [];
+
+        document.getElementById("navTargetCount").textContent = targets.length;
+        document.getElementById("statTargets").textContent = targets.length;
+        document.getElementById("statInterval").textContent = `${data.config.poll_interval} 秒`;
+        document.getElementById("lastCheckText").textContent = data.last_check_at || "尚未检查";
+
+        syncFilterUidOptions(targets);
+
+        const loginBadge = document.getElementById("loginBadge");
+        const sidebarUser = document.getElementById("sidebarUser");
+        const loggedInPanel = document.getElementById("loggedInPanel");
+        const loggedOutPanel = document.getElementById("loggedOutPanel");
+
+        if (data.login && data.login.logged_in && data.login.user) {
+          const u = data.login.user;
+          isLoggedIn = true;
+          loginBadge.className = "badge ok";
+          loginBadge.textContent = "已登录";
+
+          loggedInPanel.style.display = "block";
+          loggedOutPanel.style.display = "none";
+          document.getElementById("qrWrap").style.display = "none";
+
+          document.getElementById("accAvatar").src = u.face || "";
+          document.getElementById("accName").textContent = u.name || `UID:${u.mid}`;
+          document.getElementById("accMeta").textContent = `UID: ${u.mid} · LV.${u.level || 0}`;
+          document.getElementById("accSign").textContent = u.sign || "这个人很懒，什么都没有写";
+
+          sidebarUser.innerHTML = `
+            <img class="avatar avatar-sm" src="${u.face || ""}" referrerpolicy="no-referrer" alt="" />
+            <div style="min-width:0;">
+              <div style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(u.name)}</div>
+              <div class="muted">已登录 · LV.${u.level || 0}</div>
+            </div>
+          `;
+
+          document.getElementById("followNotLoggedIn").style.display = "none";
+          document.getElementById("followLoggedIn").style.display = "block";
+          if (!followState.loaded) {
+            loadFollowings(1, false);
+          } else {
+            renderFollowings();
+          }
+        } else {
+          isLoggedIn = false;
+          followState.loaded = false;
+          loginBadge.className = "badge warn";
+          loginBadge.textContent = "未登录";
+
+          loggedInPanel.style.display = "none";
+          loggedOutPanel.style.display = "block";
+          document.getElementById("loginHint").textContent =
+            (data.login && data.login.message) ||
+            "请使用哔哩哔哩 App 扫码登录，登录后可稳定拉取动态并快速选择关注列表中的 UP 主。";
+
+          sidebarUser.innerHTML = `
+            <div class="avatar avatar-sm" style="display:flex;align-items:center;justify-content:center;color:#9499a0;font-weight:700;">?</div>
+            <div>
+              <div style="font-size:13px;font-weight:700;">未登录 B站</div>
+              <div class="muted">点击前往扫码登录</div>
+            </div>
+          `;
+
+          document.getElementById("followNotLoggedIn").style.display = "block";
+          document.getElementById("followLoggedIn").style.display = "none";
+        }
+
+        const running = data.config.monitor_enabled && data.monitor_running;
+        const monitorBadge = document.getElementById("monitorBadge");
+        const toggleBtn = document.getElementById("toggleMonitorBtn");
+        monitorBadge.className = running ? "badge ok" : "badge off";
+        monitorBadge.textContent = running ? "监控运行中" : "监控已停止";
+        toggleBtn.textContent = running ? "停止监控" : "开启监控";
+        toggleBtn.className = running ? "btn btn-danger" : "btn btn-primary";
+
+        document.getElementById("pollInterval").value = data.config.poll_interval;
+        document.getElementById("skipInitialPush").checked = !!data.config.skip_initial_push;
+        document.getElementById("webhookEnabled").checked = !!data.config.webhook.enabled;
+        document.getElementById("webhookUrl").value = data.config.webhook.url || "";
+        document.getElementById("webhookMode").value = data.config.webhook.mode || "json";
+        const hdr = data.config.webhook.headers || {};
+        document.getElementById("webhookHeaders").value = Object.keys(hdr).length ? JSON.stringify(hdr) : "";
+        const whTabBadge = document.getElementById("webhookTabBadge");
+        if (whTabBadge) {
+          whTabBadge.className = data.config.webhook.enabled ? "badge ok" : "badge off";
+          whTabBadge.textContent = data.config.webhook.enabled ? "已启用" : "未启用";
+        }
+
+        // SnowLuma 配置回填与状态渲染
+        const slc = data.config.snowluma || {};
+        document.getElementById("slEnabled").checked = !!slc.enabled;
+        document.getElementById("slMode").value = slc.mode || "forward_ws";
+        document.getElementById("slWsUrl").value = slc.ws_url || "ws://127.0.0.1:3001";
+        document.getElementById("slHttpUrl").value = slc.http_url || "";
+        document.getElementById("slToken").value = slc.access_token || "";
+        document.getElementById("slInterval").value = slc.send_interval_sec ?? 2.0;
+        document.getElementById("slAutoConnect").checked = slc.auto_connect !== false;
+        document.getElementById("slIncludeText").checked = slc.include_text !== false;
+        snowlumaStatus = data.snowluma_status || {};
+        renderSnowLumaStatus(snowlumaStatus);
+        if (!slGroupState.dirty) {
+          slGroupState.selected = new Map();
+          for (const t of (slc.targets || [])) {
+            if (t.enabled) slGroupState.selected.set(t.id, t);
+          }
+          renderSLTargetList();
+        }
+
+        // QQBot 配置与状态回填
+        const qb = data.config.qqbot || {};
+        qqbotStatus = data.qqbot_status || {};
+        document.getElementById("qqbotEnabled").checked = !!qb.enabled;
+        document.getElementById("qqbotAppId").value = qb.app_id || "";
+        document.getElementById("qqbotSecret").value = qb.client_secret || "";
+        document.getElementById("qqbotSandbox").checked = !!qb.sandbox;
+        document.getElementById("qqbotAutoConnect").checked = qb.auto_connect !== false;
+        renderQQBotStatus(qqbotStatus);
+        renderQQBindings(qb.bindings || []);
+
+        renderTargets(targets);
+      } catch (e) {
+        showToast("加载状态失败: " + e.message);
+      }
+    }
+
+    function renderTargets(targets) {
+      const box = document.getElementById("targetList");
+      if (!targets.length) {
+        box.innerHTML = `<div class="muted" style="padding:10px 0;">还没有添加监控的 UP 主，可在下方从“我的关注”快速选择，或手动输入 UID 添加。</div>`;
+        return;
+      }
+      box.innerHTML = targets.map(t => {
+        const cnt = recordCounts[t.uid] || 0;
+        return `
+          <div class="target-item">
+            <div class="target-info">
+              <img class="avatar" src="${t.face || ""}" referrerpolicy="no-referrer" alt="" />
+              <div style="min-width:0;">
+                <div class="target-name">${escapeHtml(t.name || ("UID:" + t.uid))}</div>
+                <div class="target-meta">UID: ${t.uid} · 已录基线 ${cnt} 条 · ${t.include_forward ? "含转发" : "仅原创"} · ${t.enabled ? "监控中" : "已暂停"}</div>
+              </div>
+            </div>
+            <div class="target-ops">
+              <button class="btn btn-ghost btn-sm" onclick="syncBaseline(${t.uid})">同步基线</button>
+              <button class="btn btn-blue btn-sm" onclick="previewTarget(${t.uid})">抓最新预览</button>
+              <button class="btn btn-ghost btn-sm" onclick="toggleTargetForward(${t.uid}, ${!t.include_forward})">${t.include_forward ? "屏蔽转发" : "包含转发"}</button>
+              <button class="btn btn-ghost btn-sm" onclick="toggleTarget(${t.uid}, ${!t.enabled})">${t.enabled ? "暂停" : "启用"}</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteTarget(${t.uid})">删除</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function syncBaseline(uid) {
+      showToast("正在拉取当前动态并同步防重基线...");
+      try {
+        const res = await api(`/api/targets/${uid}/sync-baseline`, { method: "POST" });
+        showToast(res.message);
+        await loadStatus();
+        await loadRecords();
+      } catch (e) {
+        showToast("同步失败: " + e.message);
+      }
+    }
+
+    async function loadFollowings(pn = 1, notify = false) {
+      const grid = document.getElementById("followGrid");
+      grid.innerHTML = `<div class="muted" style="padding:10px 0;">正在加载关注列表...</div>`;
+      try {
+        const res = await api(`/api/auth/followings?pn=${pn}&ps=50`);
+        followState = {
+          items: res.items || [],
+          total: res.total || 0,
+          pn: res.pn || pn,
+          ps: res.ps || 50,
+          loaded: true,
+        };
+        renderFollowings();
+        if (notify) showToast(`已刷新关注列表（共 ${followState.total} 人）`);
+      } catch (e) {
+        grid.innerHTML = `<div class="muted" style="padding:10px 0;">加载关注列表失败: ${escapeHtml(e.message)}</div>`;
+      }
+    }
+
+    function renderFollowings() {
+      const grid = document.getElementById("followGrid");
+      const kw = (document.getElementById("followSearch").value || "").trim().toLowerCase();
+      const addedSet = new Set((currentConfig && currentConfig.targets ? currentConfig.targets : []).map(t => t.uid));
+
+      const filtered = followState.items.filter(it => {
+        if (!kw) return true;
+        return (it.name || "").toLowerCase().includes(kw) || String(it.uid).includes(kw);
+      });
+
+      const maxPage = Math.max(1, Math.ceil(followState.total / followState.ps));
+      document.getElementById("followPageInfo").textContent =
+        `第 ${followState.pn} / ${maxPage} 页 · 共关注 ${followState.total} 位 UP 主`;
+      document.getElementById("followPrevBtn").disabled = followState.pn <= 1;
+      document.getElementById("followNextBtn").disabled = followState.pn >= maxPage;
+
+      if (!filtered.length) {
+        grid.innerHTML = `<div class="muted" style="padding:10px 0;">当前页没有匹配的 UP 主。</div>`;
+        return;
+      }
+
+      grid.innerHTML = filtered.map(it => {
+        const isAdded = addedSet.has(it.uid);
+        return `
+          <div class="follow-card">
+            <div class="target-info">
+              <img class="avatar avatar-sm" src="${it.face || ""}" referrerpolicy="no-referrer" alt="" />
+              <div style="min-width:0;">
+                <div class="target-name" style="font-size:13px;">${escapeHtml(it.name)}</div>
+                <div class="target-meta">UID: ${it.uid}</div>
+              </div>
+            </div>
+            ${
+              isAdded
+                ? `<button class="btn btn-ghost btn-sm" disabled>已监控</button>`
+                : `<button class="btn btn-primary btn-sm" onclick='quickAddTarget(${it.uid}, ${JSON.stringify(it.name || "")}, ${JSON.stringify(it.face || "")})'>+ 添加</button>`
+            }
+          </div>
+        `;
+      }).join("");
+    }
+
+    function changeFollowPage(delta) {
+      const next = followState.pn + delta;
+      if (next < 1) return;
+      loadFollowings(next, false);
+    }
+
+    async function quickAddTarget(uid, name, face) {
+      try {
+        await api("/api/targets", {
+          method: "POST",
+          body: JSON.stringify({ uid, name, face, include_forward: true }),
+        });
+        showToast(`已添加监控: ${name || uid}`);
+        await loadStatus();
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function addTargetManual() {
+      const uidInput = document.getElementById("newUid");
+      const uid = parseInt(uidInput.value.trim(), 10);
+      if (!uid || uid <= 0) {
+        showToast("请输入有效的数字 UID");
+        return;
+      }
+      const includeForward = document.getElementById("newIncludeForward").checked;
+      try {
+        await api("/api/targets", {
+          method: "POST",
+          body: JSON.stringify({ uid, include_forward: includeForward }),
+        });
+        uidInput.value = "";
+        showToast("已添加监控 UP 主");
+        await loadStatus();
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function toggleTarget(uid, enabled) {
+      await api(`/api/targets/${uid}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
+      await loadStatus();
+    }
+
+    async function toggleTargetForward(uid, includeForward) {
+      await api(`/api/targets/${uid}`, { method: "PATCH", body: JSON.stringify({ include_forward: includeForward }) });
+      await loadStatus();
+    }
+
+    async function deleteTarget(uid) {
+      await api(`/api/targets/${uid}`, { method: "DELETE" });
+      showToast("已移除监控");
+      await loadStatus();
+    }
+
+    async function previewTarget(uid) {
+      showToast("正在按发布时间抓取最新动态并绘制拼图...");
+      try {
+        const res = await api(`/api/targets/${uid}/preview?push=false`, { method: "POST" });
+        showToast("拼图渲染完成！");
+        await loadStatus();
+        await loadRecords();
+        if (res.record && res.record.image_filename) {
+          openPreviewModal(res.record);
+        }
+      } catch (e) {
+        showToast("抓取失败: " + e.message);
+      }
+    }
+
+    /* ---------- 识别记录与基线 ---------- */
+
+    function debounceLoadRecords() {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(loadRecords, 250);
+    }
+
+    async function loadRecords() {
+      const uid = document.getElementById("filterUid").value;
+      const status = document.getElementById("filterStatus").value;
+      const keyword = document.getElementById("filterKeyword").value.trim();
+      const params = new URLSearchParams();
+      if (uid) params.set("uid", uid);
+      if (status) params.set("status", status);
+      if (keyword) params.set("keyword", keyword);
+
+      try {
+        const data = await api(`/api/records?${params.toString()}`);
+        const stats = data.stats || {};
+        document.getElementById("navRecordCount").textContent = stats.total || 0;
+        document.getElementById("recStatTotal").textContent = stats.total || 0;
+        document.getElementById("recStatBaseline").textContent = stats.baseline || 0;
+        document.getElementById("recStatPushed").textContent = stats.pushed || 0;
+        document.getElementById("recStatPending").textContent = (stats.detected || 0) + (stats.push_failed || 0);
+
+        const items = data.items || [];
+        const list = document.getElementById("recordList");
+        if (!items.length) {
+          list.innerHTML = `<div class="muted" style="padding:16px 0;">暂无符合条件的识别记录。可点击顶部“立即检查一次”或在监控管理页点击“同步基线”录入当前动态基线。</div>`;
+          return;
+        }
+
+        list.innerHTML = items.map(it => {
+          const st = STATUS_META[it.status] || { label: it.status, cls: "off" };
+          return `
+            <div class="record-row">
+              <div class="record-main">
+                <div class="record-top">
+                  <span class="record-author">${escapeHtml(it.author_name || ("UID:" + it.uid))}</span>
+                  <span class="badge type">${escapeHtml(it.type_label || "动态")}</span>
+                  <span class="badge ${st.cls}" title="${escapeHtml(it.push_message || "")}">${st.label}</span>
+                  ${it.has_image ? `<span class="badge off">已生成拼图</span>` : ""}
+                </div>
+                <div class="record-summary">${escapeHtml(it.summary || "(无文字内容)")}</div>
+                <div class="record-meta">
+                  <span>发布时间: ${escapeHtml(it.pub_time || "-")}</span>
+                  <span>动态ID: ${escapeHtml(it.dynamic_id)}</span>
+                  ${it.push_message ? `<span>备注: ${escapeHtml(it.push_message)}</span>` : ""}
+                </div>
+              </div>
+              <div class="record-ops">
+                <button class="btn btn-blue btn-sm" onclick="previewRecord('${it.dynamic_id}', false)">${it.has_image ? "预览拼图" : "生成并预览"}</button>
+                <button class="btn btn-primary btn-sm" onclick='openPushModal(${JSON.stringify(it.dynamic_id)}, ${JSON.stringify((it.author_name || "") + " · " + (it.pub_time || ""))})'>手动推送</button>
+                ${it.dynamic_url ? `<a class="btn btn-ghost btn-sm" style="text-decoration:none;" href="${it.dynamic_url}" target="_blank">原动态</a>` : ""}
+                <button class="btn btn-danger btn-sm" onclick="deleteRecord('${it.dynamic_id}')">移出基线</button>
+              </div>
+            </div>
+          `;
+        }).join("");
+      } catch (e) {
+        showToast("加载记录失败: " + e.message);
+      }
+    }
+
+    async function previewRecord(dynamicId, regenerate = false) {
+      showToast(regenerate ? "正在重新生成动态拼图..." : "正在准备动态拼图预览...");
+      try {
+        const res = await api(`/api/records/${dynamicId}/preview?regenerate=${regenerate}`, { method: "POST" });
+        if (res.record && res.record.image_filename) {
+          openPreviewModal(res.record);
+        }
+        await loadRecords();
+      } catch (e) {
+        showToast("生成拼图失败: " + e.message);
+      }
+    }
+
+    function openPushModal(dynamicId, label) {
+      pushTargetDynamicId = dynamicId;
+      document.getElementById("pushModalDesc").textContent = `目标动态：${label || dynamicId}（若尚未生成拼图将自动先生成）`;
+      const box = document.getElementById("pushTargetList");
+      const wh = (currentConfig && currentConfig.webhook) || {};
+      const qb = (currentConfig && currentConfig.qqbot) || {};
+      const sl = (currentConfig && currentConfig.snowluma) || {};
+      const bindings = qb.bindings || [];
+      const slTargets = sl.targets || [];
+
+      const rows = [];
+      if (slTargets.length) {
+        for (const t of slTargets) {
+          const typeText = t.target_type === "group" ? "SL群聊" : "SL私聊";
+          rows.push(`
+            <label class="push-target-opt">
+              <div class="row" style="gap:8px;min-width:0;">
+                <input type="checkbox" class="pushOptSL" value="${escapeHtml(t.id)}" ${sl.enabled && t.enabled ? "checked" : ""} />
+                <div>
+                  <div style="font-weight:600;font-size:13px;">${escapeHtml(t.name || t.target_id)}</div>
+                  <div class="muted">SnowLuma ${typeText} · ${t.target_id}</div>
+                </div>
+              </div>
+              <span class="badge ${t.enabled ? "ok" : "off"}">${typeText}</span>
+            </label>
+          `);
+        }
+      } else {
+        rows.push(`<div class="muted" style="padding:6px 2px;">尚未在「推送与设置 → SnowLuma」勾选推送群聊或私聊。</div>`);
+      }
+
+      const hasWhUrl = !!(wh.url || "").trim();
+      rows.push(`
+        <label class="push-target-opt">
+          <div class="row" style="gap:8px;min-width:0;">
+            <input type="checkbox" id="pushOptWebhook" ${hasWhUrl && wh.enabled ? "checked" : ""} ${hasWhUrl ? "" : "disabled"} />
+            <div>
+              <div style="font-weight:600;font-size:13px;">Webhook 推送</div>
+              <div class="muted">${hasWhUrl ? escapeHtml(wh.url) : "尚未在「推送与设置」中配置 Webhook URL"}</div>
+            </div>
+          </div>
+          <span class="badge ${wh.enabled ? "ok" : "off"}">${wh.enabled ? "已启用" : "未启用"}</span>
+        </label>
+      `);
+
+      if (bindings.length) {
+        for (const b of bindings) {
+          const typeText = b.target_type === "group" ? "QQ群聊" : "QQ私聊";
+          rows.push(`
+            <label class="push-target-opt">
+              <div class="row" style="gap:8px;min-width:0;">
+                <input type="checkbox" class="pushOptQQ" value="${escapeHtml(b.id)}" ${qb.enabled && b.enabled ? "checked" : ""} />
+                <div>
+                  <div style="font-weight:600;font-size:13px;">${escapeHtml(b.name || b.openid)}</div>
+                  <div class="muted">${typeText} · ${escapeHtml(b.openid)}</div>
+                </div>
+              </div>
+              <span class="badge ${b.enabled ? "info" : "off"}">${typeText}</span>
+            </label>
+          `);
+        }
+      }
+
+      box.innerHTML = rows.join("");
+      document.getElementById("pushModal").classList.add("show");
+    }
+
+    function closePushModal() {
+      document.getElementById("pushModal").classList.remove("show");
+    }
+
+    function selectPushPreset(mode) {
+      const whBox = document.getElementById("pushOptWebhook");
+      const qqBoxes = Array.from(document.querySelectorAll(".pushOptQQ"));
+      const slBoxes = Array.from(document.querySelectorAll(".pushOptSL"));
+      const wh = (currentConfig && currentConfig.webhook) || {};
+      const qb = (currentConfig && currentConfig.qqbot) || {};
+      const sl = (currentConfig && currentConfig.snowluma) || {};
+      const enabledMap = new Map((qb.bindings || []).map(b => [b.id, !!b.enabled]));
+      const slEnabledMap = new Map((sl.targets || []).map(t => [t.id, !!t.enabled]));
+
+      if (mode === "enabled") {
+        if (whBox && !whBox.disabled) whBox.checked = !!wh.enabled;
+        qqBoxes.forEach(cb => { cb.checked = !!(qb.enabled && enabledMap.get(cb.value)); });
+        slBoxes.forEach(cb => { cb.checked = !!(sl.enabled && slEnabledMap.get(cb.value)); });
+      } else if (mode === "snowluma") {
+        if (whBox) whBox.checked = false;
+        qqBoxes.forEach(cb => { cb.checked = false; });
+        slBoxes.forEach(cb => { cb.checked = true; });
+      } else if (mode === "webhook") {
+        if (whBox && !whBox.disabled) whBox.checked = true;
+        qqBoxes.forEach(cb => { cb.checked = false; });
+        slBoxes.forEach(cb => { cb.checked = false; });
+      } else if (mode === "qqbot") {
+        if (whBox) whBox.checked = false;
+        qqBoxes.forEach(cb => { cb.checked = true; });
+        slBoxes.forEach(cb => { cb.checked = false; });
+      } else {
+        if (whBox) whBox.checked = false;
+        qqBoxes.forEach(cb => { cb.checked = false; });
+        slBoxes.forEach(cb => { cb.checked = false; });
+      }
+    }
+
+    async function confirmPushRecord() {
+      if (!pushTargetDynamicId) return;
+      const whBox = document.getElementById("pushOptWebhook");
+      const useWebhook = !!(whBox && !whBox.disabled && whBox.checked);
+      const qqIds = Array.from(document.querySelectorAll(".pushOptQQ"))
+        .filter(cb => cb.checked)
+        .map(cb => cb.value);
+      const slIds = Array.from(document.querySelectorAll(".pushOptSL"))
+        .filter(cb => cb.checked)
+        .map(cb => cb.value);
+
+      if (!useWebhook && !qqIds.length && !slIds.length) {
+        showToast("请至少勾选一个推送目标");
+        return;
+      }
+
+      const btn = document.getElementById("confirmPushBtn");
+      btn.disabled = true;
+      btn.textContent = "推送中...";
+      try {
+        const res = await api(`/api/records/${pushTargetDynamicId}/push`, {
+          method: "POST",
+          body: JSON.stringify({ webhook: useWebhook, qq_binding_ids: qqIds, sl_target_ids: slIds }),
+        });
+        showToast(res.message || "推送完成");
+        closePushModal();
+        await loadRecords();
+        await loadLogs();
+      } catch (e) {
+        showToast("推送失败: " + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "确认推送";
+      }
+    }
+
+    /* ---------- QQBot 连接与 6 位验证码绑定 ---------- */
+
+    function renderQQBotStatus(st) {
+      const badge = document.getElementById("qqbotBadge");
+      const tabBadge = document.getElementById("qqbotTabBadge");
+      const discBtn = document.getElementById("qqbotDisconnectBtn");
+      const errEl = document.getElementById("qqbotErrText");
+
+      if (st.connected) {
+        badge.className = "badge ok";
+        badge.textContent = `已连接：${st.bot_name || "QQBot"}`;
+        if (tabBadge) { tabBadge.className = "badge ok"; tabBadge.textContent = "已连接"; }
+        discBtn.style.display = "inline-flex";
+      } else if (st.connecting || st.running) {
+        badge.className = "badge warn";
+        badge.textContent = "正在连接 / 重连中...";
+        if (tabBadge) { tabBadge.className = "badge warn"; tabBadge.textContent = "连接中"; }
+        discBtn.style.display = "inline-flex";
+      } else {
+        badge.className = "badge off";
+        badge.textContent = "未连接";
+        if (tabBadge) { tabBadge.className = "badge off"; tabBadge.textContent = "未连接"; }
+        discBtn.style.display = "none";
+      }
+
+      if (st.last_error) {
+        errEl.style.display = "block";
+        errEl.textContent = st.last_error;
+      } else {
+        errEl.style.display = "none";
+      }
+
+      const codeBox = document.getElementById("qqBindCodeBox");
+      if (st.bind_code && st.bind_expires_in > 0) {
+        codeBox.style.display = "flex";
+        document.getElementById("qqBindCodeNum").textContent = st.bind_code;
+        document.getElementById("qqBindExpire").textContent = `剩余 ${st.bind_expires_in} 秒`;
+        if (!qqBindPollTimer) {
+          qqBindPollTimer = setInterval(pollQQBotStatus, 2000);
+        }
+      } else {
+        codeBox.style.display = "none";
+        if (qqBindPollTimer) {
+          clearInterval(qqBindPollTimer);
+          qqBindPollTimer = null;
+        }
+      }
+    }
+
+    function renderQQBindings(bindings) {
+      const box = document.getElementById("qqBindingList");
+      if (!bindings.length) {
+        box.innerHTML = `<div class="muted" style="padding:8px 0;">暂未绑定任何 QQ 群聊或私聊。</div>`;
+        return;
+      }
+      box.innerHTML = bindings.map(b => {
+        const typeLabel = b.target_type === "group" ? "群聊" : "私聊";
+        return `
+          <div class="binding-item">
+            <div style="min-width:0;flex:1;">
+              <div class="row" style="gap:8px;flex-wrap:wrap;">
+                <span class="badge ${b.target_type === "group" ? "info" : "type"}">${typeLabel}</span>
+                <span style="font-weight:700;font-size:13px;">${escapeHtml(b.name || b.openid)}</span>
+                <span class="badge ${b.enabled ? "ok" : "off"}">${b.enabled ? "已启用" : "已暂停"}</span>
+              </div>
+              <div class="muted" style="margin-top:3px;">OpenID: ${escapeHtml(b.openid)} · 绑定于 ${escapeHtml(b.bound_at || "-")}</div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-ghost btn-sm" onclick='renameQQBinding(${JSON.stringify(b.id)}, ${JSON.stringify(b.name || "")})'>改备注</button>
+              <button class="btn btn-blue btn-sm" onclick='testQQBinding(${JSON.stringify(b.id)})'>测试</button>
+              <button class="btn btn-ghost btn-sm" onclick='toggleQQBinding(${JSON.stringify(b.id)}, ${!b.enabled})'>${b.enabled ? "暂停" : "启用"}</button>
+              <button class="btn btn-danger btn-sm" onclick='deleteQQBinding(${JSON.stringify(b.id)})'>解绑</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function saveAndConnectQQBot() {
+      const ok = await saveSettings(true);
+      if (!ok) return;
+      showToast("正在连接 QQBot 长连接...");
+      try {
+        const res = await api("/api/qqbot/connect", { method: "POST" });
+        renderQQBotStatus(res.status || {});
+        showToast(res.status && res.status.connected ? "QQBot 长连接已就绪！" : "已发起连接，请稍候查看状态");
+        await loadStatus();
+        await loadLogs();
+      } catch (e) {
+        showToast("连接失败: " + e.message);
+      }
+    }
+
+    async function disconnectQQBot() {
+      await api("/api/qqbot/disconnect", { method: "POST" });
+      showToast("已断开 QQBot 长连接");
+      await loadStatus();
+    }
+
+    async function generateQQBindCode() {
+      try {
+        const res = await api("/api/qqbot/bind-code", { method: "POST" });
+        renderQQBotStatus({ ...qqbotStatus, connected: true, bind_code: res.code, bind_expires_in: res.expires_in });
+        showToast(`验证码 ${res.code} 已生成，请在群聊 @机器人 或私聊发送`);
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function pollQQBotStatus() {
+      try {
+        const res = await api("/api/qqbot/status");
+        const st = res.status || {};
+        const prevCode = qqbotStatus.bind_code;
+        qqbotStatus = st;
+        renderQQBotStatus(st);
+        if (currentConfig && currentConfig.qqbot) {
+          currentConfig.qqbot.bindings = res.bindings || [];
+        }
+        renderQQBindings(res.bindings || []);
+        if (prevCode && !st.bind_code && st.last_bound) {
+          showToast(`绑定成功：${st.last_bound.name}`);
+          await loadLogs();
+        }
+      } catch (e) {}
+    }
+
+    async function renameQQBinding(id, oldName) {
+      const next = prompt("请输入新的群聊/私聊备注名：", oldName || "");
+      if (next === null || !next.trim()) return;
+      await api(`/api/qqbot/bindings/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: next.trim() }),
+      });
+      showToast("备注名已更新");
+      await loadStatus();
+    }
+
+    async function toggleQQBinding(id, enabled) {
+      await api(`/api/qqbot/bindings/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled }),
+      });
+      await loadStatus();
+    }
+
+    async function deleteQQBinding(id) {
+      if (!confirm("确定解除该 QQ 群聊/私聊的推送绑定吗？")) return;
+      await api(`/api/qqbot/bindings/${encodeURIComponent(id)}`, { method: "DELETE" });
+      showToast("已解除绑定");
+      await loadStatus();
+    }
+
+    async function testQQBinding(id) {
+      showToast("正在发送测试消息...");
+      try {
+        const res = await api(`/api/qqbot/bindings/${encodeURIComponent(id)}/test`, { method: "POST" });
+        showToast(res.ok ? "测试消息发送成功！" : ("发送失败: " + res.message));
+        await loadLogs();
+      } catch (e) {
+        showToast("测试失败: " + e.message);
+      }
+    }
+
+    async function deleteRecord(dynamicId) {
+      try {
+        await api(`/api/records/${dynamicId}`, { method: "DELETE" });
+        showToast("已将该动态移出防重基线");
+        await loadStatus();
+        await loadRecords();
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function clearFilteredBaseline() {
+      const uid = document.getElementById("filterUid").value;
+      const tip = uid ? `确定要清空 UID ${uid} 的所有基线与识别记录吗？清空后下次检查将重新初始化基线。` : "确定要清空全部 UP 主的基线与识别记录吗？";
+      if (!confirm(tip)) return;
+      const q = uid ? `?uid=${uid}` : "";
+      try {
+        const res = await api(`/api/records${q}`, { method: "DELETE" });
+        showToast(`已清空 ${res.removed || 0} 条记录`);
+        await loadStatus();
+        await loadRecords();
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    /* ---------- 登录与设置 ---------- */
+
+    async function startQrLogin() {
+      clearInterval(qrPollTimer);
+      try {
+        const res = await api("/api/auth/qrcode", { method: "POST" });
+        document.getElementById("qrImg").src = res.qrcode_image;
+        document.getElementById("qrStatus").textContent = res.message;
+        document.getElementById("qrWrap").style.display = "block";
+        qrPollTimer = setInterval(pollQrState, 2000);
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function pollQrState() {
+      try {
+        const res = await api("/api/auth/qrcode/poll");
+        document.getElementById("qrStatus").textContent = res.message || res.status;
+        if (res.status === "done") {
+          clearInterval(qrPollTimer);
+          document.getElementById("qrWrap").style.display = "none";
+          showToast("B站扫码登录成功！");
+          followState.loaded = false;
+          await loadStatus();
+        } else if (res.status === "timeout" || res.status === "error" || res.status === "idle") {
+          clearInterval(qrPollTimer);
+        }
+      } catch (e) {
+        clearInterval(qrPollTimer);
+      }
+    }
+
+    function switchAccount() {
+      document.getElementById("loggedInPanel").style.display = "none";
+      document.getElementById("loggedOutPanel").style.display = "block";
+      startQrLogin();
+    }
+
+    async function logout() {
+      clearInterval(qrPollTimer);
+      await api("/api/auth/logout", { method: "POST" });
+      showToast("已退出登录");
+      await loadStatus();
+    }
+
+    async function saveSettings(silent = false) {
+      let headers = {};
+      const rawHeaders = document.getElementById("webhookHeaders").value.trim();
+      if (rawHeaders) {
+        try {
+          headers = JSON.parse(rawHeaders);
+        } catch {
+          showToast("自定义请求头必须是合法的 JSON 对象");
+          return false;
+        }
+      }
+      const payload = {
+        poll_interval: parseInt(document.getElementById("pollInterval").value, 10) || 60,
+        skip_initial_push: document.getElementById("skipInitialPush").checked,
+        webhook: {
+          enabled: document.getElementById("webhookEnabled").checked,
+          url: document.getElementById("webhookUrl").value.trim(),
+          mode: document.getElementById("webhookMode").value,
+          timeout: 15,
+          headers,
+        },
+        qqbot: {
+          enabled: document.getElementById("qqbotEnabled").checked,
+          app_id: document.getElementById("qqbotAppId").value.trim(),
+          client_secret: document.getElementById("qqbotSecret").value.trim(),
+          sandbox: document.getElementById("qqbotSandbox").checked,
+          auto_connect: document.getElementById("qqbotAutoConnect").checked,
+        },
+        snowluma: {
+          enabled: document.getElementById("slEnabled").checked,
+          mode: document.getElementById("slMode").value,
+          ws_url: document.getElementById("slWsUrl").value.trim(),
+          http_url: document.getElementById("slHttpUrl").value.trim(),
+          access_token: document.getElementById("slToken").value.trim(),
+          auto_connect: document.getElementById("slAutoConnect").checked,
+          send_interval_sec: parseFloat(document.getElementById("slInterval").value) || 2.0,
+          include_text: document.getElementById("slIncludeText").checked,
+        },
+      };
+      try {
+        await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
+        if (!silent) showToast("配置已保存");
+        await loadStatus();
+        return true;
+      } catch (e) {
+        showToast(e.message);
+        return false;
+      }
+    }
+
+    async function toggleMonitor() {
+      const next = !(currentConfig && currentConfig.monitor_enabled);
+      await api("/api/settings", { method: "PUT", body: JSON.stringify({ monitor_enabled: next }) });
+      showToast(next ? "后台监控已开启" : "后台监控已停止");
+      await loadStatus();
+      await loadLogs();
+    }
+
+    async function pollNow() {
+      showToast("正在检查所有已启用的 UP 主...");
+      try {
+        const res = await api("/api/monitor/poll", { method: "POST" });
+        showToast(res.message || `检查完成，新动态: ${res.new_count || 0} 条`);
+        await loadStatus();
+        await loadRecords();
+        await loadLogs();
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function testWebhook() {
+      await saveSettings();
+      showToast("正在发送测试 Webhook...");
+      try {
+        const res = await api("/api/webhook/test", { method: "POST" });
+        showToast(res.message);
+        await loadLogs();
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function loadLogs() {
+      try {
+        const data = await api("/api/logs");
+        const logs = data.logs || [];
+        const box = document.getElementById("logsBox");
+        if (!logs.length) {
+          box.innerHTML = `<div class="log-line">暂无运行日志</div>`;
+          return;
+        }
+        box.innerHTML = logs.map(l => `
+          <div class="log-line log-${l.level}">[${l.time}] [${l.level}] ${escapeHtml(l.message)}</div>
+        `).join("");
+      } catch (e) {}
+    }
+
+    /* ---------- SnowLuma (OneBot v11) 连接与推送目标管理 ---------- */
+
+    function renderSnowLumaStatus(st) {
+      const badge = document.getElementById("slBadge");
+      const tabBadge = document.getElementById("slTabBadge");
+      const discBtn = document.getElementById("slDisconnectBtn");
+      const errEl = document.getElementById("slErrText");
+      if (!badge) return;
+
+      if (st.connected) {
+        badge.className = "badge ok";
+        badge.textContent = `已连接 (${st.self_id || st.ws_kind})`;
+        if (tabBadge) { tabBadge.className = "badge ok"; tabBadge.textContent = "已连接"; }
+        discBtn.style.display = "inline-flex";
+      } else if (st.connecting || st.running) {
+        badge.className = "badge warn";
+        badge.textContent = "连接中 / 重连中...";
+        if (tabBadge) { tabBadge.className = "badge warn"; tabBadge.textContent = "连接中"; }
+        discBtn.style.display = "inline-flex";
+      } else {
+        badge.className = "badge off";
+        badge.textContent = "未连接";
+        if (tabBadge) { tabBadge.className = "badge off"; tabBadge.textContent = "未连接"; }
+        discBtn.style.display = "none";
+      }
+
+      if (st.last_error) {
+        errEl.style.display = "block";
+        errEl.textContent = st.last_error;
+      } else {
+        errEl.style.display = "none";
+      }
+    }
+
+    async function saveAndConnectSnowLuma() {
+      const ok = await saveSettings(true);
+      if (!ok) return;
+      showToast("正在连接 SnowLuma OneBot v11...");
+      try {
+        const res = await api("/api/snowluma/connect", { method: "POST" });
+        renderSnowLumaStatus(res.status || {});
+        showToast(res.status && res.status.connected ? "SnowLuma 已连接就绪！" : "已发起连接，请稍候查看状态");
+        await loadStatus();
+        setTimeout(loadSLGroups, 1500);
+        await loadLogs();
+      } catch (e) {
+        showToast("连接失败: " + e.message);
+      }
+    }
+
+    async function disconnectSnowLuma() {
+      await api("/api/snowluma/disconnect", { method: "POST" });
+      showToast("已断开 SnowLuma 连接");
+      await loadStatus();
+    }
+
+    async function loadSLGroups() {
+      try {
+        const res = await api("/api/snowluma/groups");
+        slGroupState.groups = res.groups || [];
+        slGroupState.updatedAt = res.updated_at || "";
+        if (!slGroupState.dirty) {
+          slGroupState.selected = new Map();
+          for (const t of (res.targets || [])) {
+            if (t.enabled) slGroupState.selected.set(t.id, t);
+          }
+        }
+        renderSLTargetList();
+      } catch (e) {}
+    }
+
+    async function refreshSLGroups() {
+      showToast("正在从 SnowLuma 拉取 QQ 群聊列表...");
+      try {
+        const res = await api("/api/snowluma/groups/refresh", { method: "POST" });
+        slGroupState.groups = res.groups || [];
+        slGroupState.updatedAt = res.updated_at || "";
+        renderSLTargetList();
+        showToast(`已拉取 ${slGroupState.groups.length} 个群聊`);
+        await loadLogs();
+      } catch (e) {
+        showToast("拉取群聊失败: " + e.message);
+      }
+    }
+
+    function toggleSLTarget(id, targetType, targetId, name) {
+      if (slGroupState.selected.has(id)) {
+        slGroupState.selected.delete(id);
+      } else {
+        slGroupState.selected.set(id, { id, target_type: targetType, target_id: Number(targetId), name, enabled: true });
+      }
+      slGroupState.dirty = true;
+      renderSLTargetList();
+    }
+
+    function addManualSLTarget() {
+      const tType = document.getElementById("slManualType").value;
+      const inp = document.getElementById("slManualId");
+      const num = parseInt(inp.value.trim(), 10);
+      if (!num || num <= 0) { showToast("请输入有效的群号或 QQ 号"); return; }
+      const id = `${tType}:${num}`;
+      const name = tType === "group" ? `群 ${num}` : `私聊 ${num}`;
+      slGroupState.selected.set(id, { id, target_type: tType, target_id: num, name, enabled: true });
+      slGroupState.dirty = true;
+      inp.value = "";
+      renderSLTargetList();
+      showToast(`已勾选 ${name}，请点击「保存推送目标」生效`);
+    }
+
+    function renderSLTargetList() {
+      const box = document.getElementById("slTargetList");
+      const statsEl = document.getElementById("slGroupStats");
+      if (!box || !statsEl) return;
+
+      const byId = new Map();
+      for (const g of slGroupState.groups) {
+        const id = `group:${g.group_id}`;
+        byId.set(id, {
+          id,
+          target_type: "group",
+          target_id: Number(g.group_id),
+          name: g.group_name || `群 ${g.group_id}`,
+          member_count: g.member_count || 0,
+        });
+      }
+      for (const [id, t] of slGroupState.selected.entries()) {
+        if (!byId.has(id)) {
+          byId.set(id, { ...t, member_count: 0 });
+        }
+      }
+
+      const q = (document.getElementById("slGroupSearch")?.value || "").trim().toLowerCase();
+      const all = Array.from(byId.values()).sort((a, b) => {
+        const ca = slGroupState.selected.has(a.id) ? 0 : 1;
+        const cb = slGroupState.selected.has(b.id) ? 0 : 1;
+        if (ca !== cb) return ca - cb;
+        return (b.member_count || 0) - (a.member_count || 0);
+      });
+      const visible = all.filter(it => !q || String(it.target_id).includes(q) || (it.name || "").toLowerCase().includes(q));
+
+      const syncTxt = slGroupState.updatedAt ? `最近拉取 ${slGroupState.updatedAt}` : "未拉取";
+      statsEl.textContent = `已拉取 ${slGroupState.groups.length} 个群 · 已选推送目标 ${slGroupState.selected.size} 个（${syncTxt}）`;
+
+      if (!visible.length) {
+        box.innerHTML = `<div class="muted" style="padding:10px 2px;">${all.length ? "无匹配群聊" : "连接 SnowLuma 后点击「刷新群列表」，或在上方手动添加群号/QQ号。"}</div>`;
+        return;
+      }
+
+      box.innerHTML = visible.map(it => {
+        const checked = slGroupState.selected.has(it.id);
+        const typeTxt = it.target_type === "group" ? "群聊" : "私聊";
+        const sub = `${typeTxt} ${it.target_id}` + (it.member_count ? ` · ${it.member_count}人` : "");
+        return `
+          <div class="sl-group-card ${checked ? "checked" : ""}" onclick='toggleSLTarget(${JSON.stringify(it.id)}, ${JSON.stringify(it.target_type)}, ${it.target_id}, ${JSON.stringify(it.name)})'>
+            <div class="row" style="gap:10px;min-width:0;flex:1;">
+              <input type="checkbox" ${checked ? "checked" : ""} onclick='event.stopPropagation(); toggleSLTarget(${JSON.stringify(it.id)}, ${JSON.stringify(it.target_type)}, ${it.target_id}, ${JSON.stringify(it.name)});' />
+              <div style="min-width:0;">
+                <div style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(it.name)}</div>
+                <div class="muted">${sub}</div>
+              </div>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button class="btn btn-blue btn-sm" onclick='event.stopPropagation(); testSLTarget(${JSON.stringify(it.target_type)}, ${it.target_id});'>测试</button>
+              <span class="badge ${checked ? "ok" : "off"}">${checked ? "已选" : "未选"}</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function saveSLTargets() {
+      try {
+        const targets = Array.from(slGroupState.selected.values()).map(t => ({
+          id: t.id,
+          target_type: t.target_type,
+          target_id: Number(t.target_id),
+          name: t.name || String(t.target_id),
+          enabled: true,
+        }));
+        const res = await api("/api/snowluma/targets", {
+          method: "PUT",
+          body: JSON.stringify({ targets }),
+        });
+        slGroupState.dirty = false;
+        slGroupState.selected = new Map((res.targets || []).map(t => [t.id, t]));
+        renderSLTargetList();
+        await loadStatus();
+        await loadLogs();
+        showToast(`已保存 ${targets.length} 个 SnowLuma 推送目标`);
+      } catch (e) {
+        showToast("保存失败: " + e.message);
+      }
+    }
+
+    async function testSLTarget(targetType, targetId) {
+      showToast(`正在向 ${targetType === "group" ? "群" : "QQ"} ${targetId} 发送测试消息...`);
+      try {
+        const res = await api("/api/snowluma/test", {
+          method: "POST",
+          body: JSON.stringify({ target_type: targetType, target_id: Number(targetId) }),
+        });
+        showToast(res.ok ? "测试消息发送成功！" : ("发送失败: " + res.message));
+        await loadLogs();
+      } catch (e) {
+        showToast("测试失败: " + e.message);
+      }
+    }
+
+    loadStatus();
+    loadSLGroups();
+    loadRecords();
+    loadLogs();
+    setInterval(() => {
+      loadRecords();
+      loadLogs();
+    }, 15000);
+  </script>
+</body>
+</html>

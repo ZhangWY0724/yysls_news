@@ -1,0 +1,35 @@
+# Python 虚拟环境与编译缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# PyInstaller 构建产物（仅保留源码、spec 与打包脚本）
+token_tool/build/
+token_tool/dist/
+
+# 运行时数据（含 Cookie、Token、Webhook 密钥、SQLite 数据库、缓存与日志，禁止提交）
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+.env
+
+# 本地打包压缩包
+*.zip
+*.rar
+*.7z
+
+# 可选自定义字体二进制文件（仅保留说明文档）
+fonts/*.ttc
+fonts/*.ttf
+fonts/*.otf
+
+# IDE 与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

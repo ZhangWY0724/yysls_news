@@ -1,0 +1,26 @@
+# Python 虚拟环境与编译缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# 运行时数据（含 Token、SQLite 数据库、配置、图标与渲染缓存，禁止提交）
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+.env
+
+# 可选自定义字体二进制文件（仅保留说明文档）
+fonts/*.ttc
+fonts/*.ttf
+fonts/*.otf
+
+# IDE 与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,316 @@
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, WebSocket
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from app.commands import bind_token_for_qq, handle_onebot_message
+from app.config import (
+    BASE_DIR,
+    RENDERS_DIR,
+    AssistantConfig,
+    OneBotConfig,
+    ReminderConfig,
+    config_store,
+    ensure_dirs,
+)
+from app.db import db
+from app.game_configs import game_configs
+from app.graduation_renderer import render_graduation_card
+from app.onebot_client import onebot_client
+from app.reminder import reminder_scheduler
+from app.renderer import (
+    render_equip_attr_card,
+    render_explore_card,
+    render_goose_card,
+    render_role_card,
+)
+from app.yysls_api import yysls_api
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+
+WEB_DIR = BASE_DIR / "web"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    ensure_dirs()
+    onebot_client.set_event_handler(handle_onebot_message)
+    if game_configs.is_stale():
+        try:
+            res = await game_configs.refresh_all()
+            onebot_client.log(
+                "INFO",
+                f"[官网字典] 已加载 {res['loaded_tables']}/{res['total_tables']} 张静态配置表",
+            )
+        except Exception as exc:
+            onebot_client.log("WARN", f"[官网字典] 启动初始化失败: {exc}")
+
+    onebot_client.start()
+    cfg = config_store.load()
+    if cfg.reminder.enabled:
+        reminder_scheduler.start()
+    yield
+    await reminder_scheduler.stop()
+    await onebot_client.stop()
+
+
+app = FastAPI(title="燕云十六声小助手 (SnowLuma OneBot v11)", lifespan=lifespan)
+
+ensure_dirs()
+app.mount("/renders", StaticFiles(directory=str(RENDERS_DIR)), name="renders")
+
+
+class UpdateSettingsReq(BaseModel):
+    cache_ttl_minutes: int | None = None
+    onebot: OneBotConfig | None = None
+    reminder: ReminderConfig | None = None
+
+
+class ManualBindReq(BaseModel):
+    qq_id: int
+    access_token: str
+    notify_mode: Literal["private", "group"] = "private"
+    notify_group_id: int = 0
+
+
+class UpdateBindingReq(BaseModel):
+    remind_enabled: bool | None = None
+    notify_mode: Literal["private", "group"] | None = None
+    notify_group_id: int | None = None
+
+
+class TestSendReq(BaseModel):
+    target_type: Literal["private", "group"] = "private"
+    target_id: int
+    text: str = "【燕云小助手】SnowLuma OneBot v11 连通性测试成功！"
+
+
+class UpdateWhitelistReq(BaseModel):
+    require_group_whitelist: bool = True
+    allowed_groups: list[int] = []
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    f = WEB_DIR / "index.html"
+    if not f.exists():
+        raise HTTPException(status_code=404, detail="WebUI 不存在")
+    return FileResponse(f)
+
+
+@app.websocket("/onebot/ws")
+async def onebot_reverse_ws(ws: WebSocket) -> None:
+    await onebot_client.handle_reverse_ws(ws)
+
+
+@app.get("/api/status")
+async def api_status() -> dict[str, Any]:
+    cfg = config_store.load()
+    return {
+        "onebot": onebot_client.get_status(),
+        "reminder_running": reminder_scheduler.is_running,
+        "reminder_last_run": reminder_scheduler.last_run_at,
+        "game_configs": game_configs.get_summary(),
+        "binding_count": len(db.list_bindings()),
+        "config": cfg.model_dump(),
+    }
+
+
+@app.put("/api/settings")
+async def api_update_settings(req: UpdateSettingsReq) -> dict[str, Any]:
+    cfg: AssistantConfig = config_store.load()
+    if req.cache_ttl_minutes is not None:
+        cfg.cache_ttl_minutes = max(1, min(180, req.cache_ttl_minutes))
+    if req.onebot is not None:
+        cfg.onebot = req.onebot
+    if req.reminder is not None:
+        cfg.reminder = req.reminder
+
+    config_store.save(cfg)
+    await onebot_client.restart()
+
+    if cfg.reminder.enabled:
+        reminder_scheduler.start()
+    else:
+        await reminder_scheduler.stop()
+
+    onebot_client.log("INFO", "已保存系统配置并应用连接/提醒设置")
+    return {"ok": True, "config": cfg.model_dump()}
+
+
+@app.post("/api/onebot/reconnect")
+async def api_onebot_reconnect() -> dict[str, Any]:
+    await onebot_client.restart()
+    return {"ok": True, "status": onebot_client.get_status()}
+
+
+@app.post("/api/onebot/test")
+async def api_onebot_test(req: TestSendReq) -> dict[str, Any]:
+    try:
+        if req.target_type == "group":
+            res = await onebot_client.send_group(req.target_id, text=req.text, wait=True)
+        else:
+            res = await onebot_client.send_private(req.target_id, text=req.text, wait=True)
+        return {"ok": bool(res.get("ok")), "result": res}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/onebot/groups")
+async def api_onebot_groups() -> dict[str, Any]:
+    groups, updated_at = onebot_client.get_cached_groups()
+    if not groups and onebot_client.get_status().get("connected"):
+        try:
+            groups = await onebot_client.refresh_group_list()
+            _, updated_at = onebot_client.get_cached_groups()
+        except Exception:
+            pass
+    cfg = config_store.load().onebot
+    return {
+        "groups": groups,
+        "updated_at": updated_at,
+        "allowed_groups": cfg.allowed_groups,
+        "require_group_whitelist": cfg.require_group_whitelist,
+    }
+
+
+@app.post("/api/onebot/groups/refresh")
+async def api_onebot_groups_refresh() -> dict[str, Any]:
+    try:
+        groups = await onebot_client.refresh_group_list()
+        _, updated_at = onebot_client.get_cached_groups()
+        cfg = config_store.load().onebot
+        return {
+            "ok": True,
+            "groups": groups,
+            "updated_at": updated_at,
+            "allowed_groups": cfg.allowed_groups,
+            "require_group_whitelist": cfg.require_group_whitelist,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/onebot/groups/whitelist")
+async def api_onebot_groups_whitelist(req: UpdateWhitelistReq) -> dict[str, Any]:
+    cfg = config_store.load()
+    cleaned = sorted({int(g) for g in req.allowed_groups if int(g) > 0})
+    cfg.onebot.require_group_whitelist = bool(req.require_group_whitelist)
+    cfg.onebot.allowed_groups = cleaned
+    config_store.save(cfg)
+    mode_txt = "仅监听白名单群" if cfg.onebot.require_group_whitelist else "未开启强制白名单"
+    onebot_client.log("INFO", f"[群白名单] 已更新（{mode_txt}，当前已启用 {len(cleaned)} 个群）")
+    return {
+        "ok": True,
+        "require_group_whitelist": cfg.onebot.require_group_whitelist,
+        "allowed_groups": cfg.onebot.allowed_groups,
+    }
+
+
+@app.get("/api/bindings")
+async def api_list_bindings() -> dict[str, Any]:
+    items = [b.to_public_dict() for b in db.list_bindings()]
+    return {"items": items}
+
+
+@app.post("/api/bindings")
+async def api_manual_bind(req: ManualBindReq) -> dict[str, Any]:
+    try:
+        b = await bind_token_for_qq(req.qq_id, req.access_token)
+        if req.notify_mode or req.notify_group_id:
+            b = db.update_binding_fields(
+                req.qq_id,
+                notify_mode=req.notify_mode,
+                notify_group_id=req.notify_group_id,
+            ) or b
+        onebot_client.log("INFO", f"[后台绑定] QQ {req.qq_id} -> {b.role_name} ({b.role_id})")
+        return {"ok": True, "binding": b.to_public_dict()}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/bindings/{qq_id}")
+async def api_update_binding(qq_id: int, req: UpdateBindingReq) -> dict[str, Any]:
+    updated = db.update_binding_fields(
+        qq_id,
+        remind_enabled=req.remind_enabled,
+        notify_mode=req.notify_mode,
+        notify_group_id=req.notify_group_id,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="未找到该 QQ 的绑定记录")
+    return {"ok": True, "binding": updated.to_public_dict()}
+
+
+@app.delete("/api/bindings/{qq_id}")
+async def api_delete_binding(qq_id: int) -> dict[str, Any]:
+    if not db.delete_binding(qq_id):
+        raise HTTPException(status_code=404, detail="未找到该 QQ 的绑定记录")
+    onebot_client.log("INFO", f"[后台解绑] 已移除 QQ {qq_id} 的绑定记录")
+    return {"ok": True}
+
+
+@app.post("/api/bindings/{qq_id}/preview/{kind}")
+async def api_preview_binding(
+    qq_id: int,
+    kind: Literal["role", "equip", "explore", "goose", "graduation"],
+    force: bool = False,
+) -> dict[str, Any]:
+    b = db.get_binding(qq_id)
+    if b is None:
+        raise HTTPException(status_code=404, detail="未找到该 QQ 的绑定记录")
+    try:
+        data, from_cache, ts = await yysls_api.get_regional_data(b, force_refresh=force)
+        if kind == "equip":
+            out = await render_equip_attr_card(data, qq_id, ts)
+        elif kind == "graduation":
+            out, _ = await render_graduation_card(data, qq_id, ts, force=force)
+        elif kind == "explore":
+            exp_data = None
+            try:
+                exp_data, _, ts_e = await yysls_api.get_exploration_data(b, force_refresh=force)
+                ts = max(ts, ts_e)
+            except Exception:
+                pass
+            out = await render_explore_card(data, exp_data, qq_id, ts)
+        elif kind == "goose":
+            g_data, _, ts_g = await yysls_api.get_goose_data(b, force_refresh=force)
+            out = await render_goose_card(data, g_data, qq_id, max(ts, ts_g))
+        else:
+            out = await render_role_card(data, qq_id, ts)
+        return {
+            "ok": True,
+            "image_url": f"/renders/{out.name}",
+            "from_cache": from_cache,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/reminder/run")
+async def api_run_reminder(ignore_quiet: bool = True) -> dict[str, Any]:
+    return await reminder_scheduler.run_once(ignore_quiet=ignore_quiet)
+
+
+@app.post("/api/game-configs/refresh")
+async def api_refresh_game_configs() -> dict[str, Any]:
+    res = await game_configs.refresh_all(force=True)
+    onebot_client.log(
+        "INFO",
+        f"[官网字典] 手动刷新完成：{res['loaded_tables']}/{res['total_tables']} 张配置表",
+    )
+    return {"ok": True, "summary": res}
+
+
+@app.get("/api/logs")
+async def api_logs() -> dict[str, Any]:
+    return {"logs": onebot_client.get_logs()}
