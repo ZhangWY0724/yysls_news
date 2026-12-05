@@ -2206,7 +2206,7 @@
       }
     }
 
-    function toggleSLTarget(id, targetType, targetId, name) {
+    async function toggleSLTarget(id, targetType, targetId, name) {
       if (slGroupState.selected.has(id)) {
         slGroupState.selected.delete(id);
       } else {
@@ -2214,9 +2214,10 @@
       }
       slGroupState.dirty = true;
       renderSLTargetList();
+      await saveSLTargets(true);
     }
 
-    function addManualSLTarget() {
+    async function addManualSLTarget() {
       const tType = document.getElementById("slManualType").value;
       const inp = document.getElementById("slManualId");
       const num = parseInt(inp.value.trim(), 10);
@@ -2227,7 +2228,7 @@
       slGroupState.dirty = true;
       inp.value = "";
       renderSLTargetList();
-      showToast(`已勾选 ${name}，请点击「保存推送目标」生效`);
+      await saveSLTargets();
     }
 
     function renderSLTargetList() {
@@ -2291,7 +2292,7 @@
       }).join("");
     }
 
-    async function saveSLTargets() {
+    async function saveSLTargets(silent = false) {
       try {
         const targets = Array.from(slGroupState.selected.values()).map(t => ({
           id: t.id,
@@ -2306,10 +2307,13 @@
         });
         slGroupState.dirty = false;
         slGroupState.selected = new Map((res.targets || []).map(t => [t.id, t]));
+        if (currentConfig && currentConfig.snowluma) {
+          currentConfig.snowluma.targets = res.targets || [];
+        }
         renderSLTargetList();
         await loadStatus();
         await loadLogs();
-        showToast(`已保存 ${targets.length} 个 SnowLuma 推送目标`);
+        showToast(silent ? `已自动保存（当前 ${targets.length} 个推送目标）` : `已保存 ${targets.length} 个 SnowLuma 推送目标`);
       } catch (e) {
         showToast("保存失败: " + e.message);
       }
