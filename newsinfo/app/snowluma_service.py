@@ -12,12 +12,87 @@ from typing import Any, Callable
 
 import httpx
 import websockets
-from PIL import Image
+from PIL import Image, ImageStat
 
 from app.config import SnowLumaConfig, SnowLumaTarget, storage
 from app.dynamic_parser import ParsedDynamic
 
+Image.MAX_IMAGE_PIXELS = None
 logger = logging.getLogger(__name__)
+
+# QQ 群单图安全高度上限（远低于 Highway 921 像素限制，且手机端浏览不糊字）
+MAX_SINGLE_IMAGE_HEIGHT = 6000
+MAX_SINGLE_IMAGE_BYTES = 12 * 1024 * 1024
+
+
+def _find_clean_cut_y(rgb: Image.Image, start_y: int, target_y: int, search_window: int = 450) -> int:
+    """在 [target_y - search_window, target_y] 内寻找最接近纯色空白的横线作为切点，避免拦腰截断文字"""
+    w = rgb.width
+    lo = max(start_y + 800, target_y - search_window)
+    hi = min(rgb.height - 1, target_y)
+    if lo >= hi:
+        return target_y
+
+    best_y = target_y
+    best_score = float("inf")
+    # 每隔 3 像素采样一行，速度快且足够精准
+    for y in range(hi, lo - 1, -3):
+        row = rgb.crop((24, y, max(25, w - 24), y + 1))
+        stat = ImageStat.Stat(row)
+        stddev_sum = sum(stat.stddev)
+        if stddev_sum < 1.5:
+            return y
+        score = stddev_sum + (hi - y) * 0.01
+        if score < best_score:
+            best_score = score
+            best_y = y
+    return best_y
+
+
+def _encode_image_bytes(rgb: Image.Image, prefer_png: bool = False) -> bytes:
+    if prefer_png:
+        buf = io.BytesIO()
+        rgb.save(buf, format="PNG", optimize=True)
+        raw = buf.getvalue()
+        if len(raw) <= 6 * 1024 * 1024:
+            return raw
+
+    raw = b""
+    for q in (90, 85, 80, 72):
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=q, optimize=True, progressive=True)
+        raw = buf.getvalue()
+        if len(raw) <= MAX_SINGLE_IMAGE_BYTES or q == 72:
+            return raw
+    return raw
+
+
+def _prepare_image_slices(raw_bytes: bytes) -> tuple[list[bytes], tuple[int, int]]:
+    """
+    检查图片尺寸与体积：
+    - 高度 <= 6000px 且体积 <= 12MB：直接原图单张发送；
+    - 高度 > 6000px：自动智能切分为多张清晰长图分段发送，避免触发 QQ Highway error_code=921。
+    """
+    with Image.open(io.BytesIO(raw_bytes)) as im:
+        w, h = im.size
+        if h <= MAX_SINGLE_IMAGE_HEIGHT and len(raw_bytes) <= MAX_SINGLE_IMAGE_BYTES:
+            return [raw_bytes], (w, h)
+
+        rgb = im.convert("RGB")
+        if h <= MAX_SINGLE_IMAGE_HEIGHT:
+            return [_encode_image_bytes(rgb, prefer_png=False)], (w, h)
+
+        slices: list[bytes] = []
+        y = 0
+        while y < h:
+            if h - y <= MAX_SINGLE_IMAGE_HEIGHT:
+                cut_y = h
+            else:
+                cut_y = _find_clean_cut_y(rgb, y, y + MAX_SINGLE_IMAGE_HEIGHT)
+            part = rgb.crop((0, y, w, cut_y))
+            slices.append(_encode_image_bytes(part, prefer_png=False))
+            y = cut_y
+        return slices, (w, h)
 
 
 class SnowLumaService:
@@ -369,30 +444,29 @@ class SnowLumaService:
             segs.append({"type": "text", "data": {"text": "\n".join(lines) + "\n"}})
 
         raw_bytes = image_path.read_bytes()
-        # 兜底压缩：兼容之前已生成的超大 PNG（> 15MB），防止触发 QQ Highway 30MB 上限 (error_code=921)
-        max_upload_bytes = 15 * 1024 * 1024
-        if len(raw_bytes) > max_upload_bytes:
-            try:
-                with Image.open(io.BytesIO(raw_bytes)) as im:
-                    rgb = im.convert("RGB")
-                    if rgb.height > 60000:
-                        scale = 60000 / rgb.height
-                        rgb = rgb.resize((max(1, int(rgb.width * scale)), 60000), Image.Resampling.LANCZOS)
-                    for q in (88, 82, 75, 68):
-                        buf = io.BytesIO()
-                        rgb.save(buf, format="JPEG", quality=q, optimize=True)
-                        cand = buf.getvalue()
-                        if len(cand) <= max_upload_bytes or q == 68:
-                            self._log(
-                                "INFO",
-                                f"[SnowLuma] 检测到超大图片 ({len(raw_bytes)/1048576:.2f}MB)，已自动压缩为 {len(cand)/1048576:.2f}MB 后发送",
-                            )
-                            raw_bytes = cand
-                            break
-            except Exception as exc:
-                self._log("WARN", f"[SnowLuma] 超大图自动压缩失败，尝试原图发送: {exc}")
+        try:
+            image_slices, (img_w, img_h) = _prepare_image_slices(raw_bytes)
+        except Exception as exc:
+            self._log("WARN", f"[SnowLuma] 图片预处理失败，尝试原图发送: {exc}")
+            image_slices, img_w, img_h = [raw_bytes], 0, 0
 
-        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        if len(image_slices) > 1:
+            self._log(
+                "INFO",
+                f"[SnowLuma] 检测到超长拼图 ({img_w}x{img_h}px, {len(raw_bytes)/1048576:.2f}MB)，已智能切分为 {len(image_slices)} 张分段发送",
+            )
+            for idx, part_bytes in enumerate(image_slices, start=1):
+                part_segs: list[dict[str, Any]] = []
+                if idx == 1 and segs:
+                    part_segs.extend(segs)
+                b64 = base64.b64encode(part_bytes).decode("ascii")
+                part_segs.append({"type": "image", "data": {"file": f"base64://{b64}"}})
+                ok, msg = await self._send_segments(target.target_type, target.target_id, part_segs, cfg=sl_cfg)
+                if not ok:
+                    return False, f"第 {idx}/{len(image_slices)} 张{msg}"
+            return True, f"发送成功（已自动分段为 {len(image_slices)} 张）"
+
+        b64 = base64.b64encode(image_slices[0]).decode("ascii")
         segs.append({"type": "image", "data": {"file": f"base64://{b64}"}})
         return await self._send_segments(target.target_type, target.target_id, segs, cfg=sl_cfg)
 
