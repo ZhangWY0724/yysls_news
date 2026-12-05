@@ -987,5 +987,60 @@ async def render_dynamic_to_image(dyn: ParsedDynamic, output_path: Path) -> Path
         y += blk.height + sp
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    root.convert("RGB").save(output_path, format="PNG", optimize=True)
+    _save_optimized_image(root.convert("RGB"), output_path)
     return output_path
+
+
+def _save_optimized_image(
+    rgb: Image.Image,
+    output_path: Path,
+    png_soft_limit_bytes: int = 6 * 1024 * 1024,
+    max_bytes: int = 12 * 1024 * 1024,
+) -> None:
+    """
+    智能保存拼图：
+    - 常规短图优先保存无损 PNG（文字最锐利）；
+    - 超长动态若高度 > 8000px 或 PNG 体积 > 6MB，自动转为高画质 JPEG 并控在 12MB 以内，
+      避免撞上 QQ Highway 30MB 单图上传上限（error_code=921）。
+    """
+    w, h = rgb.size
+    use_jpeg = h > 8000
+
+    if not use_jpeg:
+        buf = io.BytesIO()
+        rgb.save(buf, format="PNG", optimize=True)
+        raw = buf.getvalue()
+        if len(raw) <= png_soft_limit_bytes:
+            output_path.write_bytes(raw)
+            return
+
+    # JPEG 单边硬件限制 65500px，极端超长图先安全等比缩放
+    img = rgb
+    if img.height > 60000:
+        scale = 60000 / img.height
+        img = img.resize((max(1, int(img.width * scale)), 60000), Image.Resampling.LANCZOS)
+
+    for quality in (90, 85, 80, 75, 68):
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True, progressive=True)
+        raw = buf.getvalue()
+        if len(raw) <= max_bytes or quality == 68:
+            if len(raw) > max_bytes:
+                # 极端情况继续微缩尺寸，确保远低于 QQ 30MB 限制
+                scale = (max_bytes / len(raw)) ** 0.5 * 0.92
+                resized = img.resize(
+                    (max(360, int(img.width * scale)), max(360, int(img.height * scale))),
+                    Image.Resampling.LANCZOS,
+                )
+                buf2 = io.BytesIO()
+                resized.save(buf2, format="JPEG", quality=75, optimize=True)
+                raw = buf2.getvalue()
+            logger.info(
+                "超长拼图已自动启用高画质 JPEG 压缩 (%dx%d -> %.2f MB, q=%d)",
+                w,
+                h,
+                len(raw) / (1024 * 1024),
+                quality,
+            )
+            output_path.write_bytes(raw)
+            return

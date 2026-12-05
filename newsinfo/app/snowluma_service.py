@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import time
@@ -11,6 +12,7 @@ from typing import Any, Callable
 
 import httpx
 import websockets
+from PIL import Image
 
 from app.config import SnowLumaConfig, SnowLumaTarget, storage
 from app.dynamic_parser import ParsedDynamic
@@ -366,7 +368,31 @@ class SnowLumaService:
                 lines.append(dyn.dynamic_url)
             segs.append({"type": "text", "data": {"text": "\n".join(lines) + "\n"}})
 
-        b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
+        raw_bytes = image_path.read_bytes()
+        # 兜底压缩：兼容之前已生成的超大 PNG（> 15MB），防止触发 QQ Highway 30MB 上限 (error_code=921)
+        max_upload_bytes = 15 * 1024 * 1024
+        if len(raw_bytes) > max_upload_bytes:
+            try:
+                with Image.open(io.BytesIO(raw_bytes)) as im:
+                    rgb = im.convert("RGB")
+                    if rgb.height > 60000:
+                        scale = 60000 / rgb.height
+                        rgb = rgb.resize((max(1, int(rgb.width * scale)), 60000), Image.Resampling.LANCZOS)
+                    for q in (88, 82, 75, 68):
+                        buf = io.BytesIO()
+                        rgb.save(buf, format="JPEG", quality=q, optimize=True)
+                        cand = buf.getvalue()
+                        if len(cand) <= max_upload_bytes or q == 68:
+                            self._log(
+                                "INFO",
+                                f"[SnowLuma] 检测到超大图片 ({len(raw_bytes)/1048576:.2f}MB)，已自动压缩为 {len(cand)/1048576:.2f}MB 后发送",
+                            )
+                            raw_bytes = cand
+                            break
+            except Exception as exc:
+                self._log("WARN", f"[SnowLuma] 超大图自动压缩失败，尝试原图发送: {exc}")
+
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
         segs.append({"type": "image", "data": {"file": f"base64://{b64}"}})
         return await self._send_segments(target.target_type, target.target_id, segs, cfg=sl_cfg)
 
