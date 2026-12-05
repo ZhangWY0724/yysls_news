@@ -407,6 +407,38 @@ class SnowLumaService:
             except Exception as exc:
                 return False, f"发送异常: {exc}"
 
+    async def _send_forward_nodes(
+        self,
+        target_type: str,
+        target_id: int,
+        nodes: list[dict[str, Any]],
+        cfg: SnowLumaConfig | None = None,
+    ) -> tuple[bool, str]:
+        sl_cfg = cfg or storage.load_config().snowluma
+        async with self._send_lock:
+            min_gap = max(0.5, float(sl_cfg.send_interval_sec or 2.0))
+            wait_sec = min_gap - (time.time() - self._last_send_ts)
+            if wait_sec > 0:
+                await asyncio.sleep(wait_sec)
+
+            action = "send_group_forward_msg" if target_type == "group" else "send_private_forward_msg"
+            id_key = "group_id" if target_type == "group" else "user_id"
+            try:
+                resp = await self.request_action(
+                    action,
+                    {id_key: int(target_id), "messages": nodes},
+                    timeout=90.0,
+                    cfg=sl_cfg,
+                )
+                self._last_send_ts = time.time()
+                ok = resp.get("status") in (None, "ok") and int(resp.get("retcode") or 0) == 0
+                if ok:
+                    return True, "合并转发发送成功"
+                err = resp.get("message") or resp.get("wording") or f"retcode={resp.get('retcode')}"
+                return False, f"合并转发失败: {err}"
+            except Exception as exc:
+                return False, f"合并转发异常: {exc}"
+
     async def send_test_message(
         self,
         target_type: str,
@@ -453,8 +485,40 @@ class SnowLumaService:
         if len(image_slices) > 1:
             self._log(
                 "INFO",
-                f"[SnowLuma] 检测到超长拼图 ({img_w}x{img_h}px, {len(raw_bytes)/1048576:.2f}MB)，已智能切分为 {len(image_slices)} 张分段发送",
+                f"[SnowLuma] 检测到超长拼图 ({img_w}x{img_h}px, {len(raw_bytes)/1048576:.2f}MB)，已智能切分为 {len(image_slices)} 张，尝试合并转发",
             )
+            bot_uin = str(self._self_id or 10000)
+            sender_name = dyn.author_name or "B站动态监控"
+            nodes: list[dict[str, Any]] = []
+            if segs:
+                nodes.append(
+                    {
+                        "type": "node",
+                        "data": {
+                            "name": sender_name,
+                            "uin": bot_uin,
+                            "content": segs,
+                        },
+                    }
+                )
+            for part_bytes in image_slices:
+                b64 = base64.b64encode(part_bytes).decode("ascii")
+                nodes.append(
+                    {
+                        "type": "node",
+                        "data": {
+                            "name": sender_name,
+                            "uin": bot_uin,
+                            "content": [{"type": "image", "data": {"file": f"base64://{b64}"}}],
+                        },
+                    }
+                )
+
+            ok, fwd_msg = await self._send_forward_nodes(target.target_type, target.target_id, nodes, cfg=sl_cfg)
+            if ok:
+                return True, f"发送成功（合并转发 {len(image_slices)} 张分段长图）"
+
+            self._log("WARN", f"[SnowLuma] {fwd_msg}，自动降级为逐张分段发送")
             for idx, part_bytes in enumerate(image_slices, start=1):
                 part_segs: list[dict[str, Any]] = []
                 if idx == 1 and segs:
@@ -464,7 +528,7 @@ class SnowLumaService:
                 ok, msg = await self._send_segments(target.target_type, target.target_id, part_segs, cfg=sl_cfg)
                 if not ok:
                     return False, f"第 {idx}/{len(image_slices)} 张{msg}"
-            return True, f"发送成功（已自动分段为 {len(image_slices)} 张）"
+            return True, f"发送成功（已降级分段发送 {len(image_slices)} 张）"
 
         b64 = base64.b64encode(image_slices[0]).decode("ascii")
         segs.append({"type": "image", "data": {"file": f"base64://{b64}"}})
