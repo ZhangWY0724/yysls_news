@@ -7,8 +7,8 @@ __pycache__/
 *.egg-info/
 
 # PyInstaller 构建产物（仅保留源码、spec 与打包脚本）
-token_tool/build/
-token_tool/dist/
+**/token_tool/build/
+**/token_tool/dist/
 
 # 运行时数据（含 Cookie、Token、Webhook 密钥、SQLite 数据库、缓存与日志，禁止提交）
 data/
