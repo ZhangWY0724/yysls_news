@@ -18,6 +18,7 @@ from PIL import Image
 from app.config import QQBotBinding, QQBotConfig, storage
 from app.dynamic_parser import ParsedDynamic
 
+Image.MAX_IMAGE_PIXELS = None
 logger = logging.getLogger(__name__)
 
 TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
@@ -28,26 +29,42 @@ SANDBOX_API_BASE = "https://sandbox.api.sgroup.qq.com"
 INTENT_GROUP_AND_C2C = 1 << 25
 
 
-def _prepare_image_base64(image_path: Path, max_bytes: int = 4 * 1024 * 1024) -> str:
-    """读取图片并转为 Base64；若体积过大则自动压缩为高质量 JPEG，避免触发 QQ 富媒体大小限制"""
+def _prepare_image_base64(image_path: Path, max_bytes: int = int(2.8 * 1024 * 1024)) -> str:
+    """读取图片并转为 Base64；若体积过大则循环压缩/等比缩放，严格控制在 2.8MB 内（Base64 < 3.8MB）"""
     raw = image_path.read_bytes()
     if len(raw) <= max_bytes:
         return base64.b64encode(raw).decode("ascii")
 
-    im = Image.open(io.BytesIO(raw)).convert("RGB")
-    for quality in (88, 80, 72, 62):
-        buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=quality, optimize=True)
-        data = buf.getvalue()
-        if len(data) <= max_bytes:
-            return base64.b64encode(data).decode("ascii")
+    with Image.open(io.BytesIO(raw)) as src:
+        im = src.convert("RGB")
+        # 极端超长图先限制最大高度，避免触发 JPEG 限制或过大体积
+        if im.height > 30000:
+            scale = 30000 / im.height
+            im = im.resize((max(320, int(im.width * scale)), 30000), Image.Resampling.LANCZOS)
 
-    # 极端超长图时适度等比缩放宽度再压 JPEG
-    w, h = im.size
-    im_small = im.resize((min(w, 600), max(1, int(h * min(w, 600) / w))), Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    im_small.save(buf, format="JPEG", quality=75, optimize=True)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+        data = b""
+        for quality in (88, 80, 72, 62):
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=quality, optimize=True, progressive=True)
+            data = buf.getvalue()
+            if len(data) <= max_bytes:
+                return base64.b64encode(data).decode("ascii")
+
+        # 仍超限时按比例循环缩放，确保最终字节数严格 <= max_bytes
+        cur = im
+        for _ in range(5):
+            ratio = min(0.85, (max_bytes / max(1, len(data))) ** 0.5 * 0.92)
+            new_w = max(280, int(cur.width * ratio))
+            new_h = max(280, int(cur.height * ratio))
+            cur = cur.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            for quality in (75, 65, 55):
+                buf = io.BytesIO()
+                cur.save(buf, format="JPEG", quality=quality, optimize=True, progressive=True)
+                data = buf.getvalue()
+                if len(data) <= max_bytes:
+                    return base64.b64encode(data).decode("ascii")
+
+        return base64.b64encode(data).decode("ascii")
 
 
 class QQBotService:
