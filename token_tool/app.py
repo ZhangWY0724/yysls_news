@@ -116,16 +116,17 @@ class ProxyThread:
 
 
 class TokenHelperApp:
-    WIN_WIDTH = 560
-    WIN_HEIGHT_COMPACT = 520
-    WIN_HEIGHT_WITH_LOG = 680
-
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.title("燕云十六声 Token 获取助手")
-        self.root.geometry(f"{self.WIN_WIDTH}x{self.WIN_HEIGHT_COMPACT}")
-        self.root.resizable(False, False)
+        self.root.resizable(True, True)
         self.root.configure(bg="#F5F7FA")
+
+        # 读取当前系统 DPI 缩放系数（Win10/Win11 100%=1.0, 125%=1.25, 150%=1.5...）
+        try:
+            self._dpi_scale = max(1.0, float(self.root.winfo_fpixels("1i")) / 96.0)
+        except Exception:
+            self._dpi_scale = 1.0
 
         self._ui_queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self._proxy_thread = ProxyThread(
@@ -139,9 +140,10 @@ class TokenHelperApp:
         self._hint_timer_id: str | None = None
         self._timeout_timer_id: str | None = None
         self._timed_out = False
+        self._last_wrap_width = 0
+        self._compact_height = 0
 
         self._build_ui()
-        self._center_window(self.WIN_WIDTH, self.WIN_HEIGHT_COMPACT)
         self._register_cleanup()
 
         # 启动检查：若上次意外崩溃残留了代理设置，自动还原
@@ -150,6 +152,8 @@ class TokenHelperApp:
 
         ensure_ca_certificate()
         self._refresh_all_states()
+        self._fit_and_center_window()
+        self.root.bind("<Configure>", self._on_window_resize)
         self._append_log(f"程序就绪：仅处理 {TARGET_HOST}，不影响其他网站和微信聊天。")
 
         self.root.after(120, self._poll_ui_queue)
@@ -194,7 +198,7 @@ class TokenHelperApp:
             fg="#1D4ED8",
             anchor="w",
             justify="left",
-            wraplength=495,
+            wraplength=int(500 * self._dpi_scale),
             padx=14,
             pady=10,
         )
@@ -221,7 +225,7 @@ class TokenHelperApp:
             fg="#6B7280",
             anchor="w",
             justify="left",
-            wraplength=310,
+            wraplength=int(320 * self._dpi_scale),
         )
         self.step1_desc.pack(fill="x", pady=(6, 0))
 
@@ -262,7 +266,7 @@ class TokenHelperApp:
             fg="#6B7280",
             anchor="w",
             justify="left",
-            wraplength=310,
+            wraplength=int(320 * self._dpi_scale),
         )
         self.step2_desc.pack(fill="x", pady=(6, 0))
 
@@ -296,23 +300,23 @@ class TokenHelperApp:
         c3_title_row.pack(fill="x")
         self.step3_badge = tk.Label(c3_title_row, text=" 3 ", font=self.f_step_num, bg="#9CA3AF", fg="#FFFFFF", padx=4, pady=1)
         self.step3_badge.pack(side="left", padx=(0, 8))
-        tk.Label(c3_title_row, text="复制 Token 去粘贴", font=self.f_step_title, bg="#FFFFFF", fg="#111827").pack(side="left")
+        tk.Label(c3_title_row, text="私聊机器人直接粘贴发送", font=self.f_step_title, bg="#FFFFFF", fg="#111827").pack(side="left")
 
         self.step3_desc = tk.Label(
             c3_left,
-            text="获取成功后会自动复制，且自动恢复正常网络。",
+            text="获取成功后会自动复制完整「/绑定 ...」指令，直接私聊粘贴发送即可。",
             font=self.f_desc,
             bg="#FFFFFF",
             fg="#6B7280",
             anchor="w",
             justify="left",
-            wraplength=310,
+            wraplength=int(320 * self._dpi_scale),
         )
         self.step3_desc.pack(fill="x", pady=(6, 0))
 
         self.btn_step3 = tk.Button(
             c3_top_row,
-            text="步骤 3：复制 Token",
+            text="步骤 3：复制指令",
             font=self.f_btn,
             bg="#E5E7EB",
             fg="#9CA3AF",
@@ -404,26 +408,69 @@ class TokenHelperApp:
         )
         self.log_box.pack(fill="both", expand=True)
 
-    def _center_window(self, width: int, height: int) -> None:
+    def _update_wraplengths(self, window_width: int) -> None:
+        if abs(window_width - self._last_wrap_width) < 8:
+            return
+        self._last_wrap_width = window_width
+        pad_banner = int(76 * self._dpi_scale)
+        btn_reserve = max(self.btn_step1.winfo_reqwidth(), self.btn_step2.winfo_reqwidth(), self.btn_step3.winfo_reqwidth())
+        pad_desc = btn_reserve + int(96 * self._dpi_scale)
+        banner_wrap = max(int(260 * self._dpi_scale), window_width - pad_banner)
+        desc_wrap = max(int(200 * self._dpi_scale), window_width - pad_desc)
+        self.banner_label.configure(wraplength=banner_wrap)
+        self.step1_desc.configure(wraplength=desc_wrap)
+        self.step2_desc.configure(wraplength=desc_wrap)
+        self.step3_desc.configure(wraplength=desc_wrap)
+
+    def _on_window_resize(self, event: tk.Event) -> None:
+        if event.widget is self.root and event.width > 100:
+            self._update_wraplengths(event.width)
+
+    def _fit_and_center_window(self) -> None:
+        """按当前 Win10/Win11 DPI 与控件实际高度自适应撑开窗口并居中，避免任何裁切"""
         self.root.update_idletasks()
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
-        x = max(0, (screen_w - width) // 2)
-        y = max(0, (screen_h - height) // 2)
-        self.root.geometry(f"{width}x{height}+{x}+{y}")
+
+        target_w = max(int(600 * self._dpi_scale), self.root.winfo_reqwidth() + int(24 * self._dpi_scale))
+        target_w = min(target_w, max(480, screen_w - 60))
+        self._update_wraplengths(target_w)
+        self.root.update_idletasks()
+
+        target_h = max(int(480 * self._dpi_scale), self.root.winfo_reqheight() + int(24 * self._dpi_scale))
+        target_h = min(target_h, max(420, screen_h - 80))
+        self._compact_height = target_h
+
+        min_w = min(target_w, int(520 * self._dpi_scale))
+        min_h = min(target_h, int(440 * self._dpi_scale))
+        self.root.minsize(min_w, min_h)
+
+        x = max(0, (screen_w - target_w) // 2)
+        y = max(0, (screen_h - target_h) // 2)
+        self.root.geometry(f"{target_w}x{target_h}+{x}+{y}")
 
     def _toggle_log_panel(self) -> None:
         self._log_visible = not self._log_visible
+        cur_w = max(self.root.winfo_width(), self.root.winfo_reqwidth())
+        cur_h = max(self.root.winfo_height(), self.root.winfo_reqheight())
         x = self.root.winfo_x()
         y = self.root.winfo_y()
+        extra_h = int(190 * self._dpi_scale)
+        max_h = max(480, self.root.winfo_screenheight() - 80)
+
         if self._log_visible:
+            self._compact_height = cur_h
             self.log_frame.pack(fill="both", expand=True, pady=(8, 0))
             self.log_toggle_btn.configure(text="收起日志 ▴")
-            self.root.geometry(f"{self.WIN_WIDTH}x{self.WIN_HEIGHT_WITH_LOG}+{x}+{y}")
+            new_h = min(max_h, cur_h + extra_h)
+            self.root.geometry(f"{cur_w}x{new_h}+{x}+{y}")
         else:
             self.log_frame.pack_forget()
             self.log_toggle_btn.configure(text="查看日志 ▾")
-            self.root.geometry(f"{self.WIN_WIDTH}x{self.WIN_HEIGHT_COMPACT}+{x}+{y}")
+            self.root.update_idletasks()
+            new_h = max(self._compact_height or 0, self.root.winfo_reqheight() + int(16 * self._dpi_scale))
+            new_h = min(max_h, new_h)
+            self.root.geometry(f"{cur_w}x{new_h}+{x}+{y}")
 
     def _register_cleanup(self) -> None:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -533,7 +580,7 @@ class TokenHelperApp:
             info_str = "  |  ".join(info_parts) if info_parts else f"获取时间：{res.captured_at}"
             self.step3_badge.configure(text=" ✓ ", bg="#16A34A", fg="#FFFFFF")
             self.step3_desc.configure(
-                text=f"已自动复制到剪贴板！直接去粘贴（Ctrl+V）即可。\n{info_str}",
+                text=f"完整「/绑定」指令已自动复制！直接私聊机器人粘贴（Ctrl+V）发送即可。\n{info_str}",
                 fg="#15803D",
             )
             self.btn_step3.configure(
@@ -549,11 +596,11 @@ class TokenHelperApp:
         else:
             self.step3_badge.configure(text=" 3 ", bg="#9CA3AF", fg="#FFFFFF")
             self.step3_desc.configure(
-                text="获取成功后会自动复制，且自动恢复正常网络。",
+                text="获取成功后会自动复制完整「/绑定 ...」指令，直接私聊粘贴发送即可。",
                 fg="#6B7280",
             )
             self.btn_step3.configure(
-                text="步骤 3：复制 Token",
+                text="步骤 3：复制指令",
                 bg="#E5E7EB",
                 fg="#9CA3AF",
                 state="disabled",
@@ -576,7 +623,7 @@ class TokenHelperApp:
             )
         elif has_token:
             self.banner_label.configure(
-                text="✅ 全部完成！Token 已自动复制，直接去粘贴（Ctrl+V）即可，本窗口可以直接关掉。",
+                text="✅ 全部完成！完整绑定指令已自动复制，直接私聊机器人粘贴（Ctrl+V）发送即可。",
                 bg="#DCFCE7",
                 fg="#15803D",
             )
@@ -717,13 +764,17 @@ class TokenHelperApp:
         self._append_log("已执行一键恢复网络：关闭系统代理，网络恢复直连。")
         messagebox.showinfo("网络已恢复", "已为您恢复正常网络连接！")
 
+    def _format_bind_command(self, token: str) -> str:
+        return f"/绑定 {token.strip()}"
+
     def _copy_token(self) -> None:
         if not self._last_capture or not self._last_capture.token:
             return
+        cmd_text = self._format_bind_command(self._last_capture.token)
         self.root.clipboard_clear()
-        self.root.clipboard_append(self._last_capture.token)
+        self.root.clipboard_append(cmd_text)
         self.root.update()
-        self._append_log("已再次复制 Token 到剪贴板。")
+        self._append_log("已再次复制完整绑定指令（/绑定 ...）到剪贴板。")
         self.btn_step3.configure(text="✓ 已复制！")
         self.root.after(1500, lambda: self._last_capture and self.btn_step3.configure(text="步骤 3：再次复制"))
 
@@ -739,19 +790,20 @@ class TokenHelperApp:
 
         is_first_capture_for_token = self._last_capture is None or self._last_capture.token != res.token
         self._last_capture = res
+        cmd_text = self._format_bind_command(res.token)
 
-        # 更新预览框
+        # 更新预览框（展示完整 /绑定 指令）
         self.token_preview.configure(state="normal")
         self.token_preview.delete(0, "end")
-        self.token_preview.insert(0, res.token)
+        self.token_preview.insert(0, cmd_text)
         self.token_preview.configure(state="readonly")
 
-        # 自动复制
+        # 自动复制完整 /绑定 指令
         self.root.clipboard_clear()
-        self.root.clipboard_append(res.token)
+        self.root.clipboard_append(cmd_text)
         self.root.update()
         if is_first_capture_for_token:
-            self._append_log("捕获成功！已自动复制 Token 到剪贴板。")
+            self._append_log("捕获成功！已自动复制完整「/绑定 ...」指令到剪贴板。")
             self.root.bell()
 
         # 抓到后立即恢复系统网络并同步更新第 2、3 步 UI，代理线程放到后台异步关闭（不卡界面）

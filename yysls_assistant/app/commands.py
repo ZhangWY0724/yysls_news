@@ -130,15 +130,13 @@ def build_bind_tutorial_text(prefix: str, download_hint: str = "") -> str:
     return (
         "【燕云十六声小助手 · 角色绑定极简教程】\n"
         f"{dl_line}"
-        "2. 安装证书：双击运行 YYSLSTokenHelper.exe，首次使用点击「安装根证书」，在弹出的安全警告中点击「是」。\n"
-        "3. 开始抓取：点击「开始抓取（开启临时代理）」。\n"
-        "4. 打开小程序：在电脑版微信中打开（或重新进入/刷新）《燕云十六声》官方小程序。\n"
-        "5. 自动复制：捕获成功后，工具会自动将 access_token 复制到剪贴板，并自动关闭代理恢复网络。\n"
-        f"6. 私聊绑定：切勿在群里发送 Token！请【私聊机器人】发送：\n"
-        f"   {prefix}绑定 粘贴刚才复制的token\n"
-        "7. 完成使用：收到绑定成功提示后，即可在群里或私聊发 "
-        f"{prefix}面板、{prefix}装备、{prefix}体力 等指令！\n"
-        "安全说明：工具仅在本地运行且只解密燕云小程序接口，不拦截聊天或其他网站；不用时可点「卸载根证书」一键清理。"
+        "2. 步骤 1（仅首次）：双击运行 YYSLSTokenHelper.exe，点「步骤 1：安装证书」，弹窗点「是」。\n"
+        "3. 步骤 2：点「步骤 2：开始获取」，然后去电脑版微信打开《燕云十六声》小程序（已打开请关闭重进）。\n"
+        "4. 步骤 3（全自动）：捕获成功后，工具会自动复制完整的「/绑定 ...」指令并自动恢复正常网络。\n"
+        "5. 私聊绑定：切勿在群里发送！直接【私聊机器人】按 Ctrl+V 粘贴发送即可（无需手打前缀）。\n"
+        "6. 完成使用：收到绑定成功提示后，即可在群里或私聊发 "
+        f"{prefix}面板、{prefix}装备、{prefix}毕业率、{prefix}体力 等指令！\n"
+        "安全说明：工具仅在本地运行且只解析燕云小程序接口，不拦截聊天或其他网站；用完可点底部「用完卸载证书」清理。"
     )
 
 
@@ -210,6 +208,9 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
 
     if text.startswith(prefix):
         body = text[len(prefix):].strip()
+    elif msg_type == "private" and re.match(r"^eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}$", text.strip()):
+        # 私聊直接发送纯 JWT access_token 时，也自动视为绑定指令
+        body = f"绑定 {text.strip()}"
     elif (msg_type == "private" or is_at_bot) and text.strip().lower() in direct_cmds:
         # 私聊或群里 @机器人 时，直接发送「帮助/菜单/教程/绑定教程」也能触发
         body = text.strip()
@@ -219,9 +220,19 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
     if not body:
         return
 
-    parts = body.split(maxsplit=1)
-    cmd = parts[0].strip().lower()
-    arg = parts[1].strip() if len(parts) > 1 else ""
+    # 兼容用户在「/绑定」后漏打空格、打了冒号或换行的情况（如 /绑定eyJ0eX...、/绑定:eyJ...），但排除「/绑定教程」
+    bind_loose = (
+        re.match(r"^(绑定|bind)[\s:：,，]*(.+)$", body, flags=re.IGNORECASE | re.DOTALL)
+        if body.strip().lower() not in tutorial_cmds
+        else None
+    )
+    if bind_loose:
+        cmd = "绑定"
+        arg = bind_loose.group(2).strip()
+    else:
+        parts = body.split(maxsplit=1)
+        cmd = parts[0].strip().lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
 
     # 脱敏记录收到的指令，便于在 WebUI 实时日志中排查连通性
     safe_arg = "***" if cmd in ("绑定", "bind") and arg else arg[:30]
