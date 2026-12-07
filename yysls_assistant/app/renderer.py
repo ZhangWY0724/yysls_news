@@ -46,8 +46,185 @@ CARD_W = 800
 PAD = 24
 INNER_W = CARD_W - PAD * 2
 RENDER_SCALE = 2  # 2x 视网膜高清超采样（物理宽 1600px），避免 QQ 压图与小字基线失真
-RENDER_CACHE_VER = "2x_v1"  # 渲染样式版本号，升级视觉排版时修改此值即可自动失效旧 PNG 缓存
+RENDER_CACHE_VER = "2x_v2"  # 渲染样式版本号，升级视觉排版时修改此值即可自动失效旧 PNG 缓存
 RENDER_META_FILE = RENDERS_DIR / "_render_meta.json"
+EXPLORE_BG_DIR = BASE_DIR / "assets" / "explore_bg"
+
+REGION_BG_FILES: dict[str, str] = {
+    "14": "top_weiyangcheng.png",
+    "5": "top_jiangnan.jpg",
+    "13": "top_qingzhou.png",
+    "12": "top_kaifenghuanggong.png",
+    "1": "top_qinghe.png",
+    "2": "top_kaifeng.png",
+    "8": "top_hexi.png",
+    "10": "top_bujianshan.png",
+}
+
+WULINLU_ITEMS: list[tuple[str, str]] = [
+    ("3", "镇守"),
+    ("1", "侠迹"),
+    ("2", "众生"),
+    ("6", "万事知"),
+    ("5", "据点"),
+    ("7", "野外首领"),
+]
+
+_REGION_BG_MEM_CACHE: dict[str, Image.Image] = {}
+
+
+def _load_region_bg(fr_id: str) -> Image.Image | None:
+    """从本地静态目录加载对应区域官方风景图（离线秒读，带内存缓存）"""
+    if fr_id in _REGION_BG_MEM_CACHE:
+        return _REGION_BG_MEM_CACHE[fr_id]
+    fn = REGION_BG_FILES.get(str(fr_id))
+    if not fn:
+        return None
+    p = EXPLORE_BG_DIR / fn
+    if not p.exists():
+        return None
+    try:
+        im = Image.open(p).convert("RGBA")
+        _REGION_BG_MEM_CACHE[fr_id] = im
+        return im
+    except Exception:
+        return None
+
+
+def _paste_slanted_region_bg(
+    surface: _HiDPICanvas,
+    bg_img: Image.Image | None,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    slant: int = 44,
+    radius_tr: int = 13,
+    fallback_rgb: tuple[int, int, int] = (118, 128, 146),
+) -> None:
+    """在指定矩形区域绘制左斜切风景图 + 右上角文字可读暗角 + 金色斜边装饰线"""
+    s = surface.s
+    pw = max(1, int(round((x2 - x1) * s)))
+    ph = max(1, int(round((y2 - y1) * s)))
+    sl = int(round(slant * s))
+    rad = int(round(radius_tr * s))
+
+    if bg_img is not None:
+        fitted = ImageOps.fit(bg_img.convert("RGBA"), (pw, ph), method=Image.Resampling.LANCZOS)
+    else:
+        fitted = Image.new("RGBA", (pw, ph), (*fallback_rgb, 255))
+
+    # 顶部轻微暗角渐变，确保右上角「6级·名震一方」白色文字在浅色天空背景上清晰锐利
+    grad = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(grad)
+    top_fade_h = min(ph, int(52 * s))
+    for row in range(top_fade_h):
+        alpha = int(115 * (1.0 - row / max(1, top_fade_h)) ** 1.4)
+        gd.line([(0, row), (pw, row)], fill=(18, 22, 28, alpha))
+    fitted = Image.alpha_composite(fitted, grad)
+
+    # 构造 2x 高清斜切 + 右上圆角蒙版（先画 2x 超采样蒙版再缩小，斜边完全无锯齿）
+    aa = 2
+    mw, mh = pw * aa, ph * aa
+    mask_hi = Image.new("L", (mw, mh), 0)
+    md = ImageDraw.Draw(mask_hi)
+    # 先画整块带右上圆角的形状，再把左上角斜切掉
+    md.rectangle([(0, 0), (mw, mh)], fill=255)
+    # 右上角圆角裁切
+    if rad > 0:
+        r_aa = rad * aa
+        md.rectangle([(mw - r_aa, 0), (mw, r_aa)], fill=0)
+        md.ellipse([(mw - r_aa * 2, 0), (mw, r_aa * 2)], fill=255)
+    # 左上角三角形斜切透明（左边底部保留，顶部往右缩 slant）
+    md.polygon([(0, 0), (sl * aa, 0), (0, mh)], fill=0)
+    mask = mask_hi.resize((pw, ph), Image.Resampling.LANCZOS)
+
+    surface.image.paste(fitted, (int(round(x1 * s)), int(round(y1 * s))), mask)
+
+    # 沿着斜切边绘制柔和金色水墨双斜线（还原小程序卡片斜切金边质感）
+    surface.draw.line([(x1 + slant - 2, y1), (x1 - 2, y2)], fill=(228, 206, 160, 235), width=5)
+    surface.draw.line([(x1 + slant + 1, y1), (x1 + 1, y2)], fill=(184, 146, 74, 255), width=2)
+
+
+def _build_explore_regions(
+    role_data: dict[str, Any],
+    explore_data: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """聚合八大区域探索度、四项采集明细与武林录 6 项进度"""
+    third_src = (explore_data or {}).get("exploreThirdRegionCollect") or role_data.get("exploreThirdRegionCollect") or {}
+    t2f = game_configs.get_third_to_first_region_map()
+    agg_by_first: dict[str, dict[str, int]] = {}
+    for ctype, region_map in third_src.items():
+        if not isinstance(region_map, dict):
+            continue
+        for tr_id, cnt in region_map.items():
+            fr = t2f.get(str(tr_id))
+            if not fr:
+                continue
+            bucket = agg_by_first.setdefault(fr, {})
+            bucket[str(ctype)] = bucket.get(str(ctype), 0) + int(cnt or 0)
+
+    first_collect = (explore_data or {}).get("firstRegionCollect") or {}
+
+    region_cards: list[dict[str, Any]] = []
+    totals = {"score": 0, "box": 0, "qiqiao": 0, "cat": 0, "miao": 0}
+
+    for score_key, fr_id, name, accent in REGION_DETAIL_META:
+        score = int(role_data.get(score_key) or 0)
+        counts = agg_by_first.get(fr_id, {})
+        box_cnt = counts.get("9", 0) + counts.get("45", 0)
+        qiqiao_cnt = counts.get("10", 0)
+        cat_cnt = counts.get("5", 0)
+        miao_cnt = counts.get("4", 0)
+
+        fr_stats = first_collect.get(fr_id) or {}
+        wulinlu: list[dict[str, Any]] = []
+        pers: list[float] = []
+        for w_key, w_label in WULINLU_ITEMS:
+            st = fr_stats.get(w_key) if isinstance(fr_stats, dict) else None
+            if isinstance(st, dict) and st.get("per") is not None:
+                try:
+                    per_val = min(1.0, max(0.0, float(st["per"])))
+                    pers.append(per_val)
+                    wulinlu.append(
+                        {
+                            "key": w_key,
+                            "label": w_label,
+                            "per": per_val,
+                            "pct_int": int(per_val * 100 + 1e-6),
+                            "has_data": True,
+                        }
+                    )
+                    continue
+                except Exception:
+                    pass
+            wulinlu.append({"key": w_key, "label": w_label, "per": 0.0, "pct_int": -1, "has_data": False})
+
+        avg_per = (sum(pers) / len(pers)) if pers else min(1.0, score / 20000.0)
+        badge_text, badge_color = _region_level_badge(score)
+        region_cards.append(
+            {
+                "fr_id": fr_id,
+                "name": name,
+                "score": score,
+                "accent": accent,
+                "badge_text": badge_text,
+                "badge_color": badge_color,
+                "avg_per": avg_per,
+                "box": box_cnt,
+                "qiqiao": qiqiao_cnt,
+                "cat": cat_cnt,
+                "miao": miao_cnt,
+                "wulinlu": wulinlu,
+            }
+        )
+        totals["score"] += score
+        totals["box"] += box_cnt
+        totals["qiqiao"] += qiqiao_cnt
+        totals["cat"] += cat_cnt
+        totals["miao"] += miao_cnt
+
+    return region_cards, totals
 
 
 class _RenderCache:
@@ -1095,7 +1272,7 @@ async def render_explore_card(
     fetched_at: float,
     force: bool = False,
 ) -> Path:
-    """绘制 2x 超清《燕云十六声》八大区域探索度与四项采集明细长图"""
+    """绘制 2x 超清《燕云十六声》八大区域斜切官方风景总探索长图（含采集与武林录6项明细）"""
     ensure_dirs()
     out_path = RENDERS_DIR / f"explore_{qq_id}.png"
     has_exp = 1 if explore_data else 0
@@ -1112,80 +1289,18 @@ async def render_explore_card(
     avatar_url = game_configs.get_avatar_url(role_data.get("roleAvatar"))
     imgs = await _fetch_cached_images({avatar_url} if avatar_url else set())
 
-    # 聚合三级子区域采集数到一级大区（与官方小程序 4 项采集指标完全一致）
-    third_src = (explore_data or {}).get("exploreThirdRegionCollect") or role_data.get("exploreThirdRegionCollect") or {}
-    t2f = game_configs.get_third_to_first_region_map()
-    agg_by_first: dict[str, dict[str, int]] = {}
-    for ctype, region_map in third_src.items():
-        if not isinstance(region_map, dict):
-            continue
-        for tr_id, cnt in region_map.items():
-            fr = t2f.get(str(tr_id))
-            if not fr:
-                continue
-            bucket = agg_by_first.setdefault(fr, {})
-            bucket[str(ctype)] = bucket.get(str(ctype), 0) + int(cnt or 0)
+    region_cards, totals = _build_explore_regions(role_data, explore_data)
 
-    first_collect = (explore_data or {}).get("firstRegionCollect") or {}
-
-    region_cards: list[dict[str, Any]] = []
-    sum_score = 0
-    sum_box = 0
-    sum_qiqiao = 0
-    sum_cat = 0
-    sum_miao = 0
-
-    for score_key, fr_id, name, accent in REGION_DETAIL_META:
-        score = int(role_data.get(score_key) or 0)
-        counts = agg_by_first.get(fr_id, {})
-        box_cnt = counts.get("9", 0) + counts.get("45", 0)
-        qiqiao_cnt = counts.get("10", 0)
-        cat_cnt = counts.get("5", 0)
-        miao_cnt = counts.get("4", 0)
-
-        # 计算大区综合完成百分比（来自 explorationV2 firstRegionCollect）
-        fr_stats = first_collect.get(fr_id) or {}
-        pers: list[float] = []
-        if isinstance(fr_stats, dict):
-            for st in fr_stats.values():
-                if isinstance(st, dict) and st.get("per") is not None:
-                    try:
-                        pers.append(min(1.0, max(0.0, float(st["per"]))))
-                    except Exception:
-                        pass
-        avg_per = (sum(pers) / len(pers)) if pers else min(1.0, score / 20000.0)
-
-        badge_text, badge_color = _region_level_badge(score)
-        region_cards.append(
-            {
-                "name": name,
-                "score": score,
-                "accent": accent,
-                "badge_text": badge_text,
-                "badge_color": badge_color,
-                "avg_per": avg_per,
-                "box": box_cnt,
-                "qiqiao": qiqiao_cnt,
-                "cat": cat_cnt,
-                "miao": miao_cnt,
-            }
-        )
-        sum_score += score
-        sum_box += box_cnt
-        sum_qiqiao += qiqiao_cnt
-        sum_cat += cat_cnt
-        sum_miao += miao_cnt
-
-    # 布局高度计算（2 列 × 4 行）
-    paper_bg = (243, 240, 234)
-    warm_tile = (248, 246, 241)
+    paper_bg = (242, 239, 233)
+    strip_bg = (248, 245, 239)
     header_h = 86
-    summary_h = 94
-    card_h = 196
-    card_gap = 12
-    rows = (len(region_cards) + 1) // 2
-    grid_h = rows * card_h + (rows - 1) * card_gap
-    total_h = PAD + header_h + 14 + summary_h + 16 + 32 + grid_h + 46
+    summary_h = 90
+    card_top_h = 126
+    card_bot_h = 54
+    card_h = card_top_h + card_bot_h
+    card_gap = 14
+    list_h = len(region_cards) * card_h + (len(region_cards) - 1) * card_gap
+    total_h = PAD + header_h + 14 + summary_h + 16 + 32 + list_h + 48
 
     surface = _HiDPICanvas(CARD_W, total_h, (*paper_bg, 255))
     draw = surface.draw
@@ -1197,9 +1312,9 @@ async def render_explore_card(
     if av_im is not None:
         surface.paste_fit(av_im, (PAD + 16, y + 15), (56, 56), radius=10)
     draw.text((PAD + 86, y + 15), f"{role_name} · 江湖探索总览", font=fonts.get(23, bold=True), fill=TEXT_WHITE)
-    draw.text((PAD + 86, y + 50), "八大区域探索度与四项采集明细", font=fonts.get(15, bold=False), fill=(185, 189, 198))
+    draw.text((PAD + 86, y + 50), "八大区域风景总览 · 众生游历与武林录明细", font=fonts.get(15, bold=False), fill=(185, 189, 198))
 
-    tot_lbl = f"总探索度 {sum_score:,}"
+    tot_lbl = f"总探索度 {totals['score']:,}"
     tf = fonts.get(17, bold=True)
     tw_tot = int(_tw(tot_lbl, tf)) + 24
     draw.rounded_rectangle(
@@ -1215,10 +1330,10 @@ async def render_explore_card(
     y += header_h + 14
     draw.rounded_rectangle([(PAD, y), (CARD_W - PAD, y + summary_h)], radius=14, fill=(*BG_CARD, 255), outline=(*BORDER_LIGHT, 255), width=1)
     top4 = [
-        ("累计宝箱", f"{sum_box:,}", "含奇珍与密藏"),
-        ("累计蹊跷", f"{sum_qiqiao:,}", "见闻奇物采集"),
-        ("累计猫戏", f"{sum_cat:,}", "江湖撸猫记录"),
-        ("累计妙妙喵", f"{sum_miao:,}", "试炼与风物"),
+        ("累计宝箱", f"{totals['box']:,}", "含奇珍与密藏"),
+        ("累计蹊跷", f"{totals['qiqiao']:,}", "见闻奇物采集"),
+        ("累计猫戏", f"{totals['cat']:,}", "江湖撸猫记录"),
+        ("累计妙妙喵", f"{totals['miao']:,}", "试炼与风物"),
     ]
     col4 = INNER_W // 4
     for idx, (lbl, val, sub) in enumerate(top4):
@@ -1229,76 +1344,128 @@ async def render_explore_card(
         lf = fonts.get(13, bold=True)
         vf = fonts.get(23, bold=True)
         sf = fonts.get(12, bold=False)
-        draw.text((cx - _tw(lbl, lf) / 2, y + 13), lbl, font=lf, fill=TEXT_SUB)
-        draw.text((cx - _tw(val, vf) / 2, y + 35), val, font=vf, fill=TEXT_GOLD_DARK if idx == 0 else TEXT_DARK)
-        draw.text((cx - _tw(sub, sf) / 2, y + 68), sub, font=sf, fill=TEXT_MUTED)
+        draw.text((cx - _tw(lbl, lf) / 2, y + 12), lbl, font=lf, fill=TEXT_SUB)
+        draw.text((cx - _tw(val, vf) / 2, y + 34), val, font=vf, fill=TEXT_GOLD_DARK if idx == 0 else TEXT_DARK)
+        draw.text((cx - _tw(sub, sf) / 2, y + 65), sub, font=sf, fill=TEXT_MUTED)
 
-    # 3. 八大区域双列精细卡片
+    # 3. 八大区域横版斜切官方风景大卡片
     y += summary_h + 16
     draw.rounded_rectangle([(PAD, y + 3), (PAD + 4, y + 22)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
-    draw.text((PAD + 12, y), "八大区域探索度详情", font=fonts.get(19, bold=True), fill=TEXT_DARK)
+    draw.text((PAD + 12, y), "八大区域探索明细", font=fonts.get(19, bold=True), fill=TEXT_DARK)
     y += 32
 
-    card_w = (INNER_W - card_gap) // 2
-    for idx, rc in enumerate(region_cards):
-        r, c = idx // 2, idx % 2
-        cx = PAD + c * (card_w + card_gap)
-        cy = y + r * (card_h + card_gap)
+    for rc in region_cards:
+        cx1, cy1 = PAD, y
+        cx2, cy2 = CARD_W - PAD, y + card_h
+        split_y = cy1 + card_top_h
 
-        draw.rounded_rectangle([(cx, cy), (cx + card_w, cy + card_h)], radius=13, fill=(*BG_CARD, 255), outline=(*BORDER_LIGHT, 255), width=1)
-        # 顶部区域主题细彩条
-        draw.rounded_rectangle([(cx + 14, cy + 12), (cx + 18, cy + 36)], radius=2, fill=(*rc["accent"], 255))
-        draw.text((cx + 26, cy + 11), rc["name"], font=fonts.get(20, bold=True), fill=TEXT_DARK)
+        # 主卡片底色（宣纸白）
+        draw.rounded_rectangle([(cx1, cy1), (cx2, cy2)], radius=13, fill=(252, 250, 247, 255), outline=(222, 217, 208, 255), width=1)
 
-        # 右上角等级称号胶囊
-        bf = fonts.get(12, bold=True)
-        bw = int(_tw(rc["badge_text"], bf)) + 16
-        bx = cx + card_w - 14 - bw
-        draw.rounded_rectangle([(bx, cy + 12), (bx + bw, cy + 34)], radius=11, fill=(*rc["badge_color"], 255))
-        draw.text((bx + 8, cy + 15), rc["badge_text"], font=bf, fill=TEXT_WHITE)
+        # 下半条武林录明细底色（圆角仅底部）
+        draw.rounded_rectangle([(cx1 + 1, split_y - 10), (cx2 - 1, cy2 - 1)], radius=12, fill=(*strip_bg, 255))
+        draw.rectangle([(cx1 + 1, split_y - 10), (cx2 - 1, split_y)], fill=(252, 250, 247, 255))
 
-        # 探索度数值 + 综合完成率
-        draw.text((cx + 16, cy + 48), "探索度", font=fonts.get(13, bold=False), fill=TEXT_SUB)
-        sc_s = f"{rc['score']:,}"
-        sf_sc = fonts.get(22, bold=True)
-        draw.text((cx + 66, cy + 41), sc_s, font=sf_sc, fill=TEXT_DARK)
+        # 右半边官方斜切风景图
+        bg_x1 = cx1 + 372
+        bg_img = _load_region_bg(rc["fr_id"])
+        _paste_slanted_region_bg(
+            surface,
+            bg_img,
+            bg_x1,
+            cy1 + 1,
+            cx2 - 1,
+            split_y,
+            slant=48,
+            radius_tr=12,
+            fallback_rgb=rc["accent"],
+        )
 
-        per_s = f"综合进度 {rc['avg_per'] * 100:.0f}%"
-        pf = fonts.get(13, bold=True)
-        draw.text((cx + card_w - _tw(per_s, pf) - 16, cy + 48), per_s, font=pf, fill=rc["accent"])
+        # 右上角称号文字（模仿小程序右上角「6级·名震一方」白色浮标 + 轻微投影）
+        bf = fonts.get(17, bold=True)
+        btxt = rc["badge_text"]
+        bw = _tw(btxt, bf)
+        bx = cx2 - 16 - bw
+        by = cy1 + 12
+        draw.text((bx + 1, by + 1), btxt, font=bf, fill=(20, 20, 24, 180))
+        draw.text((bx, by), btxt, font=bf, fill=TEXT_WHITE)
 
-        # 细金进度条
-        bar_x1, bar_x2 = cx + 16, cx + card_w - 16
-        bar_y = cy + 74
-        draw.rounded_rectangle([(bar_x1, bar_y), (bar_x2, bar_y + 6)], radius=3, fill=(234, 229, 220, 255))
-        fill_w = max(10, int((bar_x2 - bar_x1) * min(1.0, max(0.05, rc["avg_per"]))))
-        draw.rounded_rectangle([(bar_x1, bar_y), (bar_x1 + fill_w, bar_y + 6)], radius=3, fill=(*rc["accent"], 255))
+        # 左半边内容：区域名 + 探索度 + 进度条 + 四项采集数
+        draw.text((cx1 + 20, cy1 + 14), rc["name"], font=fonts.get(23, bold=True), fill=TEXT_DARK)
+        name_w = _tw(rc["name"], fonts.get(23, bold=True))
+        draw.text((cx1 + 26 + name_w, cy1 + 16), "›", font=fonts.get(21, bold=False), fill=TEXT_MUTED)
 
-        # 2x2 四项采集数暖灰小卡
-        sub_gap = 8
-        sub_w = (card_w - 32 - sub_gap) // 2
-        sub_h = 40
-        metrics = [
+        bar_x1 = cx1 + 20
+        bar_x2 = bg_x1 - 8
+        draw.text((bar_x1, cy1 + 52), "探索度", font=fonts.get(14, bold=False), fill=TEXT_SUB)
+        sc_txt = f"{rc['score']:,}"
+        sc_font = fonts.get(17, bold=True)
+        is_gold_bar = rc["score"] >= 9000
+        bar_color = (182, 142, 72) if is_gold_bar else (42, 42, 44)
+        draw.text((bar_x2 - _tw(sc_txt, sc_font), cy1 + 49), sc_txt, font=sc_font, fill=(166, 122, 48) if is_gold_bar else TEXT_DARK)
+
+        # 截图同款细长进度条
+        bar_y = cy1 + 74
+        draw.rounded_rectangle([(bar_x1, bar_y), (bar_x2, bar_y + 6)], radius=3, fill=(228, 224, 216, 255))
+        fill_ratio = min(1.0, max(0.06, rc["avg_per"]))
+        fill_w = max(12, int((bar_x2 - bar_x1) * fill_ratio))
+        draw.rounded_rectangle([(bar_x1, bar_y), (bar_x1 + fill_w, bar_y + 6)], radius=3, fill=(*bar_color, 255))
+
+        # 进度条下方：众生游历 4 项采集紧凑展示
+        col_items = [
             ("宝箱", rc["box"]),
             ("蹊跷", rc["qiqiao"]),
             ("猫戏", rc["cat"]),
             ("妙妙喵", rc["miao"]),
         ]
-        for midx, (mlbl, mval) in enumerate(metrics):
-            mr, mc = midx // 2, midx % 2
-            mx = cx + 16 + mc * (sub_w + sub_gap)
-            my = cy + 92 + mr * (sub_h + 8)
-            draw.rounded_rectangle([(mx, my), (mx + sub_w, my + sub_h)], radius=8, fill=(*warm_tile, 255), outline=(234, 229, 220, 255), width=1)
-            draw.text((mx + 10, my + 10), mlbl, font=fonts.get(14, bold=False), fill=TEXT_SUB)
-            vs = f"{mval}个"
-            vf_m = fonts.get(15, bold=True)
-            draw.text((mx + sub_w - _tw(vs, vf_m) - 10, my + 9), vs, font=vf_m, fill=TEXT_DARK)
+        cf_lbl = fonts.get(13, bold=False)
+        cf_val = fonts.get(14, bold=True)
+        cur_x = bar_x1
+        for ci, (clbl, cval) in enumerate(col_items):
+            if ci > 0:
+                draw.text((cur_x, cy1 + 94), "·", font=cf_lbl, fill=(186, 180, 170))
+                cur_x += 12
+            draw.text((cur_x, cy1 + 94), clbl, font=cf_lbl, fill=TEXT_SUB)
+            cur_x += int(_tw(clbl, cf_lbl)) + 3
+            vs = str(cval)
+            draw.text((cur_x, cy1 + 93), vs, font=cf_val, fill=TEXT_DARK)
+            cur_x += int(_tw(vs, cf_val)) + 10
+
+        # 上下分隔线
+        draw.line([(cx1 + 1, split_y), (cx2 - 1, split_y)], fill=(230, 225, 216, 255), width=1)
+
+        # 下半条：武林录 6 项进度（镇守 / 侠迹 / 众生 / 万事知 / 据点 / 野外首领）
+        wl_list = rc["wulinlu"]
+        col6 = (cx2 - cx1 - 24) / 6.0
+        for wi, witem in enumerate(wl_list):
+            wx1 = cx1 + 12 + int(wi * col6)
+            wx2 = cx1 + 12 + int((wi + 1) * col6) - 8
+            if wi > 0:
+                draw.line([(wx1 - 4, split_y + 12), (wx1 - 4, cy2 - 12)], fill=(232, 227, 218, 255), width=1)
+            wl_f = fonts.get(12, bold=False)
+            wp_f = fonts.get(13, bold=True)
+            pct_txt = f"{witem['pct_int']}%" if witem["has_data"] else "--"
+            pct_col = TEXT_GOLD_DARK if (witem["has_data"] and witem["pct_int"] >= 100) else TEXT_DARK
+            draw.text((wx1 + 4, split_y + 9), witem["label"], font=wl_f, fill=TEXT_SUB)
+            draw.text((wx2 - _tw(pct_txt, wp_f) - 2, split_y + 8), pct_txt, font=wp_f, fill=pct_col)
+
+            # 迷你进度条
+            mby = split_y + 33
+            draw.rounded_rectangle([(wx1 + 4, mby), (wx2 - 2, mby + 4)], radius=2, fill=(228, 223, 214, 255))
+            if witem["has_data"] and witem["per"] > 0:
+                mfw = max(6, int((wx2 - wx1 - 6) * min(1.0, witem["per"])))
+                mcol = (182, 142, 72) if witem["pct_int"] >= 100 else (72, 74, 80)
+                draw.rounded_rectangle([(wx1 + 4, mby), (wx1 + 4 + mfw, mby + 4)], radius=2, fill=(*mcol, 255))
+
+        # 外边框压边确保整洁
+        draw.rounded_rectangle([(cx1, cy1), (cx2, cy2)], radius=13, outline=(220, 214, 204, 255), width=1)
+        y += card_h + card_gap
 
     # 页脚
     ts_str = datetime.fromtimestamp(fetched_at).strftime("%Y-%m-%d %H:%M") if fetched_at else datetime.now().strftime("%Y-%m-%d %H:%M")
-    foot = f"燕云小助手 · 区域探索度 · 同步于 {ts_str}（数据约 1 小时延迟）"
+    foot = f"燕云小助手 · 区域探索总览 · 同步于 {ts_str}（数据约 1 小时延迟）"
     ff = fonts.get(13, bold=False)
-    draw.text(((CARD_W - _tw(foot, ff)) / 2, total_h - 30), foot, font=ff, fill=TEXT_MUTED)
+    draw.text(((CARD_W - _tw(foot, ff)) / 2, total_h - 32), foot, font=ff, fill=TEXT_MUTED)
 
     surface.save_png(out_path)
     _render_cache.put(out_path, cache_key)
