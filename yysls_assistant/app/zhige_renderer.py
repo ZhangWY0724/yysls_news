@@ -475,16 +475,14 @@ async def render_zhige_card(
     *,
     game_mode: int = 1001,
     dimension: str = "10",
-    all_modes_overview: dict[int, dict[str, Any]] | None = None,
     force: bool = False,
 ) -> Path:
-    """绘制 2x 超清《燕云十六声》止戈深度战绩分析长图（支持五模式总览汇总 + 单模式超深度画像）"""
+    """绘制 2x 超清《燕云十六声》单模式止戈超深度战绩分析长图"""
     ensure_dirs()
     dim_key, dim_label = resolve_zhige_dimension(dimension)
     season_id = int((season_info or {}).get("seasonId") or 0)
-    is_summary = bool(all_modes_overview)
-    out_path = RENDERS_DIR / f"zhige_{qq_id}_{'all_' if is_summary else ''}{game_mode}_{dim_key}.png"
-    cache_key = f"{RENDER_CACHE_VER}|zhige_v3|{qq_id}|{season_id}|{'all' if is_summary else 'single'}|{game_mode}|{dim_key}|{fetched_at:.3f}" if fetched_at > 0 else ""
+    out_path = RENDERS_DIR / f"zhige_{qq_id}_{game_mode}_{dim_key}.png"
+    cache_key = f"{RENDER_CACHE_VER}|zhige_v4|{qq_id}|{season_id}|{game_mode}|{dim_key}|{fetched_at:.3f}" if fetched_at > 0 else ""
     if not force:
         cached = _render_cache.get(out_path, cache_key)
         if cached is not None:
@@ -555,7 +553,6 @@ async def render_zhige_card(
     # 动态布局高度计算
     paper_bg = (242, 239, 233)
     header_h = 86
-    summary_bar_h = 122 if is_summary else 0
     overview_h = 224
     # 增强模块 1：流派对阵 & 天敌克制
     has_matchup = bool(own_wx or opp_wx_list)
@@ -571,10 +568,7 @@ async def render_zhige_card(
     rec_gap = 8
     records_h = (70 + len(show_rows) * rec_row_h + max(0, len(show_rows) - 1) * rec_gap) if show_rows else 136
 
-    total_h = PAD + header_h + 14
-    if is_summary:
-        total_h += summary_bar_h + 14
-    total_h += overview_h + 14
+    total_h = PAD + header_h + 14 + overview_h + 14
     if has_matchup:
         total_h += matchup_h + 14
     if has_analytics:
@@ -590,10 +584,8 @@ async def render_zhige_card(
     av_im = imgs.get(avatar_url)
     if av_im is not None:
         surface.paste_fit(av_im, (PAD + 16, y + 15), (56, 56), radius=10)
-    top_title = f"{role_name} · 止戈全模式深度报告" if is_summary else f"{role_name} · 止戈{mode_name}报告"
-    draw.text((PAD + 86, y + 15), top_title, font=fonts.get(23, bold=True), fill=TEXT_WHITE)
-    sub_top = f"{season_name}  ·  主力模式：{mode_name}" if is_summary else f"{season_name}  ·  {mode_name}"
-    draw.text((PAD + 86, y + 50), sub_top, font=fonts.get(15, bold=False), fill=(185, 189, 198))
+    draw.text((PAD + 86, y + 15), f"{role_name} · 止戈{mode_name}深度报告", font=fonts.get(23, bold=True), fill=TEXT_WHITE)
+    draw.text((PAD + 86, y + 50), f"{season_name}  ·  {mode_name}", font=fonts.get(15, bold=False), fill=(185, 189, 198))
 
     pill_txt = f"全服 {rank_txt}" if rank_txt != "--" else f"状态：{mood_tag}"
     pf_top = fonts.get(15, bold=True)
@@ -607,50 +599,8 @@ async def render_zhige_card(
     )
     draw.text((CARD_W - PAD - 16 - pw_top + 12, y + 33), pill_txt, font=pf_top, fill=TEXT_GOLD)
 
-    # ==================== 1.5 五模式总览汇总条（/止戈 汇总模式专属） ====================
-    if is_summary and all_modes_overview is not None:
-        y += header_h + 14
-        sx1, sy1, sx2, sy2 = PAD, y, CARD_W - PAD, y + summary_bar_h
-        draw.rounded_rectangle([(sx1, sy1), (sx2, sy2)], radius=14, fill=(252, 250, 247, 255), outline=(*BORDER_LIGHT, 255), width=1)
-        draw.rounded_rectangle([(sx1 + 18, sy1 + 14), (sx1 + 22, sy1 + 32)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
-        draw.text((sx1 + 30, sy1 + 12), "止戈五模式赛季汇总", font=fonts.get(17, bold=True), fill=TEXT_DARK)
-        sum_games_all = sum(int((v or {}).get("gameCount") or 0) for v in all_modes_overview.values())
-        st_r = f"全模式累计 {sum_games_all} 场  ·  下方展开主力模式"
-        draw.text((sx2 - 18 - _tw(st_r, fonts.get(12, bold=False)), sy1 + 16), st_r, font=fonts.get(12, bold=False), fill=TEXT_MUTED)
-
-        mode_order = [(1001, "论剑"), (1002, "争锋"), (1005, "群策"), (1003, "演武"), (1004, "天下争鸣")]
-        mgap = 8
-        mw = (INNER_W - 36 - mgap * 4) // 5
-        my = sy1 + 42
-        mh = 68
-        for mi, (mid, mlabel) in enumerate(mode_order):
-            mx = sx1 + 18 + mi * (mw + mgap)
-            mov = all_modes_overview.get(mid) or {}
-            m_has = bool(mov.get("hasData") or int(mov.get("gameCount") or 0) > 0)
-            is_main = mid == game_mode and m_has
-            bg_c = (248, 242, 228, 255) if is_main else ((248, 247, 244, 255) if m_has else (244, 243, 240, 255))
-            bd_c = (204, 168, 98, 255) if is_main else ((226, 220, 210, 255) if m_has else (234, 232, 228, 255))
-            draw.rounded_rectangle([(mx, my), (mx + mw, my + mh)], radius=9, fill=bg_c, outline=bd_c, width=2 if is_main else 1)
-
-            draw.text((mx + 10, my + 7), mlabel, font=fonts.get(13, bold=True), fill=TEXT_GOLD_DARK if is_main else (TEXT_DARK if m_has else TEXT_MUTED))
-            if is_main:
-                mf_m = fonts.get(10, bold=True)
-                draw.text((mx + mw - 8 - _tw("主力", mf_m), my + 9), "主力", font=mf_m, fill=TEXT_GOLD_DARK)
-
-            if m_has:
-                mg_txt, _ = _format_grade(mov.get("currentGrade"), mov.get("currentSmallGrade"), mov.get("currentScore"), mov.get("currentWuwoScore"))
-                mg_f = fonts.get(14, bold=True)
-                draw.text((mx + 10, my + 27), _clip_text(mg_txt, mg_f, mw - 18), font=mg_f, fill=TEXT_DARK)
-                ms_txt = f"{int(mov.get('gameCount') or 0)}场 · {_format_win_rate(mov.get('winRate'))}"
-                draw.text((mx + 10, my + 48), ms_txt, font=fonts.get(11, bold=False), fill=TEXT_SUB)
-            else:
-                draw.text((mx + 10, my + 32), "未参与", font=fonts.get(13, bold=False), fill=TEXT_MUTED)
-
-        y += summary_bar_h + 14
-    else:
-        y += header_h + 14
-
-    # ==================== 2. 主力/独立模式 总览卡片 ====================
+    # ==================== 2. 单模式 总览卡片 ====================
+    y += header_h + 14
     ox1, oy1, ox2, oy2 = PAD, y, CARD_W - PAD, y + overview_h
     draw.rounded_rectangle([(ox1, oy1), (ox2, oy2)], radius=14, fill=(252, 250, 247, 255), outline=(*BORDER_LIGHT, 255), width=1)
 
