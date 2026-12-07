@@ -45,7 +45,29 @@ ZHIGE_DIMENSIONS: dict[str, tuple[str, str]] = {
 
 ZHIGE_MODES: dict[int, str] = {
     1001: "论剑·排位",
+    1002: "争锋",
+    1005: "群策",
+    1003: "演武",
+    1004: "天下争鸣",
 }
+
+ZHIGE_MODE_ALIASES: list[tuple[str, int]] = [
+    ("天下争鸣", 1004),
+    ("争鸣", 1004),
+    ("论剑", 1001),
+    ("争锋", 1002),
+    ("群策", 1005),
+    ("演武", 1003),
+]
+
+
+def resolve_zhige_mode(cmd: str, arg: str) -> tuple[int, str]:
+    """根据指令名或参数识别止戈模式（支持论剑/争锋/群策/演武/天下争鸣，默认 1001 论剑）"""
+    combined = f"{cmd or ''} {arg or ''}".strip()
+    for alias, mid in ZHIGE_MODE_ALIASES:
+        if alias in combined:
+            return mid, ZHIGE_MODES[mid]
+    return 1001, ZHIGE_MODES[1001]
 
 # 燕云论剑大段位对照（实测 grade=8, smallGrade=1 对应 2152 分；score>=3000 进入无我）
 GRADE_NAMES: dict[int, str] = {
@@ -823,7 +845,7 @@ async def render_zhige_card(
 
     # 页脚
     ts_str = datetime.fromtimestamp(fetched_at).strftime("%Y-%m-%d %H:%M") if fetched_at else datetime.now().strftime("%Y-%m-%d %H:%M")
-    foot = f"燕云小助手 · 止戈论剑深度报告 · 同步于 {ts_str}（支持 /止戈 [10|30|7天|赛季]）"
+    foot = f"燕云小助手 · 止戈{mode_name}深度报告 · 同步于 {ts_str}（支持 论剑/争锋/群策/演武/天下争鸣 · 10/30/7天/赛季）"
     ff = fonts.get(13, bold=False)
     draw.text(((CARD_W - _tw(foot, ff)) / 2, total_h - 32), foot, font=ff, fill=TEXT_MUTED)
 

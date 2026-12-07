@@ -21,7 +21,7 @@ from app.renderer import (
     render_top_card,
 )
 from app.yysls_api import YyslsApiError, decode_jwt_meta, yysls_api
-from app.zhige_renderer import render_zhige_card, resolve_zhige_dimension
+from app.zhige_renderer import render_zhige_card, resolve_zhige_dimension, resolve_zhige_mode
 
 
 def _extract_text_and_at(event: dict[str, Any]) -> tuple[str, list[int]]:
@@ -115,7 +115,7 @@ def build_help_text(prefix: str) -> str:
         f"• {prefix}鹅 / {prefix}鹅力 / {prefix}战力 / {prefix}造诣 [@群友]  生成近 8 天造诣折线图与里程碑长图\n"
         f"• {prefix}top / {prefix}排行 / {prefix}榜单  查看全库武林造诣榜 TOP 10 与我的排名\n"
         f"• {prefix}探索 [@群友]  生成八大区域探索度与四项采集明细长图\n"
-        f"• {prefix}止戈 / {prefix}论剑 [10|30|7天|赛季] [@群友]  生成止戈论剑段位、流派克制、实战画像与战绩长图\n"
+        f"• {prefix}止戈 / {prefix}论剑 / {prefix}争锋 / {prefix}群策 / {prefix}演武 / {prefix}天下争鸣 [10|30|7天|赛季] [@群友]  生成止戈深度战绩长图\n"
         f"• {prefix}刷新  跳过 30 分钟缓存，立即拉取最新数据\n"
         f"• {prefix}开启提醒 [私聊|群聊] / {prefix}关闭提醒  心力/体力快满自动提醒\n"
         f"• {prefix}解绑  解除角色绑定并清除本地记录\n"
@@ -370,7 +370,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
         "毕业率", "毕业", "byl", "graduation",
         "鹅", "鹅力", "战力", "造诣", "鹅值", "goose",
         "探索", "探索度", "区域",
-        "止戈", "论剑", "pvp", "zhige",
+        "止戈", "论剑", "争锋", "群策", "演武", "天下争鸣", "争鸣", "pvp", "zhige",
     )
     target_qq = other_ats[0] if (other_ats and cmd in other_at_cmds) else user_id
     if target_qq != user_id:
@@ -511,15 +511,16 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
             await reply(f"生成毕业率图出错：{exc}")
         return
 
-    # 12. 止戈论剑深度战绩长图
-    if cmd in ("止戈", "论剑", "pvp", "zhige"):
+    # 12. 止戈深度战绩长图（支持论剑/争锋/群策/演武/天下争鸣 5 大模式 + 4 档趋势维度）
+    if cmd in ("止戈", "论剑", "争锋", "群策", "演武", "天下争鸣", "争鸣", "pvp", "zhige"):
         try:
             force = "刷新" in arg
+            game_mode, _ = resolve_zhige_mode(cmd, arg)
             dim_key, _ = resolve_zhige_dimension(arg)
             role_data, _, ts_r = await yysls_api.get_regional_data(binding, force_refresh=force)
             zdata, _, ts_z = await yysls_api.get_zhige_data(
                 binding,
-                game_mode=1001,
+                game_mode=game_mode,
                 dimension=dim_key,
                 force_refresh=force,
             )
@@ -531,7 +532,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
                 zdata.get("records"),
                 binding.qq_id,
                 max(ts_r, ts_z),
-                game_mode=1001,
+                game_mode=game_mode,
                 dimension=dim_key,
             )
             await reply(image_path=img_path)
