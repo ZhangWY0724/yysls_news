@@ -120,7 +120,7 @@ def build_help_text(prefix: str) -> str:
         f"• {prefix}鹅 / {prefix}鹅力 / {prefix}战力 / {prefix}造诣 [@群友]  生成近 8 天造诣折线图与里程碑长图\n"
         f"• {prefix}top / {prefix}排行 / {prefix}榜单  查看全库武林造诣榜 TOP 10 与我的排名\n"
         f"• {prefix}探索 [@群友]  生成八大区域探索度与四项采集明细长图\n"
-        f"• {prefix}止戈 / {prefix}论剑 / {prefix}争锋 / {prefix}群策 / {prefix}演武 / {prefix}天下争鸣 [10|30|7天|赛季] [@群友]  生成止戈深度战绩长图\n"
+        f"• {prefix}止戈 / {prefix}pvp / {prefix}论剑 / {prefix}争锋 / {prefix}群策 / {prefix}演武 / {prefix}天下争鸣 [10|30|7天|赛季] [@群友]  生成止戈汇总或单模式深度战绩长图\n"
         f"• {prefix}刷新  跳过 30 分钟缓存，立即拉取最新数据\n"
         f"• {prefix}开启提醒 [私聊|群聊] / {prefix}关闭提醒  心力/体力快满自动提醒\n"
         f"• {prefix}解绑  解除角色绑定并清除本地记录\n"
