@@ -660,7 +660,8 @@ async def render_zhige_card(
         draw.rounded_rectangle([(mx1, my1), (mx2, my2)], radius=14, fill=(252, 250, 247, 255), outline=(*BORDER_LIGHT, 255), width=1)
         draw.rounded_rectangle([(mx1 + 18, my1 + 18), (mx1 + 22, my1 + 38)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
         draw.text((mx1 + 30, my1 + 15), "流派对阵与克制分析", font=fonts.get(20, bold=True), fill=TEXT_DARK)
-        draw.text((mx2 - 20 - _tw("官方武学组合胜率统计", fonts.get(13, bold=False)), my1 + 20), "官方武学组合胜率统计", font=fonts.get(13, bold=False), fill=TEXT_MUTED)
+        top3_tip = "最常遭遇 Top 3 对手组合（官方统计）"
+        draw.text((mx2 - 20 - _tw(top3_tip, fonts.get(13, bold=False)), my1 + 20), top3_tip, font=fonts.get(13, bold=False), fill=TEXT_MUTED)
 
         cy = my1 + 54
         if own_wx:
