@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -59,7 +60,7 @@ class YyslsApiError(RuntimeError):
 class YyslsApiClient:
     """封装燕云十六声小程序数据接口与 30 分钟本地缓存"""
 
-    async def _get(self, path: str, token: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def _get(self, path: str, token: str, params: dict[str, Any] | None = None) -> Any:
         q = {"access_token": token.strip()}
         if params:
             q.update(params)
@@ -73,7 +74,7 @@ class YyslsApiClient:
             msg = body.get("msg") or f"接口返回异常 (code={code})"
             raise YyslsApiError(f"{msg}（若 Token 已失效请私聊重新 /绑定）")
         data = body.get("data")
-        if not isinstance(data, dict):
+        if not isinstance(data, (dict, list)):
             raise YyslsApiError("接口返回数据为空")
         return data
 
@@ -142,6 +143,78 @@ class YyslsApiClient:
         )
         ts = db.set_cache(binding.qq_id, "goose", data)
         return data, False, ts
+
+    async def get_zhige_data(
+        self,
+        binding: UserBinding,
+        *,
+        game_mode: int = 1001,
+        dimension: str = "10",
+        max_record_pages: int = 3,
+        force_refresh: bool = False,
+    ) -> tuple[dict[str, Any], bool, float]:
+        """拉取止戈论剑全套数据（赛季 + 总览 + 趋势 + 近期最多30场战绩明细），带本地缓存"""
+        ttl = max(60, int(config_store.load().cache_ttl_minutes) * 60)
+        cache_key = f"zhige_{game_mode}_{dimension}"
+        if not force_refresh:
+            cached, ts = db.get_cache(binding.qq_id, cache_key, ttl)
+            if cached is not None:
+                return cached, True, ts
+
+        seasons_raw = await self._get("/game/zhige/seasons", binding.access_token)
+        seasons = seasons_raw if isinstance(seasons_raw, list) else []
+        cur_season = next((s for s in seasons if isinstance(s, dict) and s.get("isCurrent")), None)
+        if cur_season is None and seasons and isinstance(seasons[0], dict):
+            cur_season = seasons[0]
+        season_id = int((cur_season or {}).get("seasonId") or 16)
+
+        base_params = {"seasonId": str(season_id), "gameMode": str(game_mode)}
+        ov_task = self._get("/game/zhige/overview", binding.access_token, base_params)
+        tr_task = self._get(
+            "/game/zhige/trend",
+            binding.access_token,
+            {**base_params, "dimension": str(dimension)},
+        )
+        rec1_task = self._get(
+            "/game/zhige/records",
+            binding.access_token,
+            {**base_params, "pageNum": "1", "pageSize": "10"},
+        )
+        overview, trend, rec1 = await asyncio.gather(ov_task, tr_task, rec1_task)
+
+        records_all: list[dict[str, Any]] = []
+        total_rec = 0
+        if isinstance(rec1, dict):
+            total_rec = int(rec1.get("total") or 0)
+            r1 = rec1.get("records") or []
+            if isinstance(r1, list):
+                records_all.extend(r1)
+
+        # 补充拉取第 2~3 页战绩用于深度实战画像统计（最多 30 场）
+        pages_needed = min(max_record_pages, (total_rec + 9) // 10) if total_rec > 10 else 1
+        if pages_needed > 1:
+            extra_tasks = [
+                self._get(
+                    "/game/zhige/records",
+                    binding.access_token,
+                    {**base_params, "pageNum": str(pg), "pageSize": "10"},
+                )
+                for pg in range(2, pages_needed + 1)
+            ]
+            extra_results = await asyncio.gather(*extra_tasks, return_exceptions=True)
+            for er in extra_results:
+                if isinstance(er, dict) and isinstance(er.get("records"), list):
+                    records_all.extend(er["records"])
+
+        bundle = {
+            "season": cur_season or {"seasonId": season_id, "name": "当前赛季"},
+            "overview": overview if isinstance(overview, dict) else {},
+            "trend": trend if isinstance(trend, dict) else {},
+            "records": records_all,
+            "total_records": total_rec,
+        }
+        ts = db.set_cache(binding.qq_id, cache_key, bundle)
+        return bundle, False, ts
 
 
 yysls_api = YyslsApiClient()
