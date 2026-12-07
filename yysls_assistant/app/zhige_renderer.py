@@ -242,113 +242,174 @@ def _extract_trend_points(trend_data: dict[str, Any] | None) -> list[dict[str, A
 
 
 def _analyze_records(records_list: list[dict[str, Any]]) -> dict[str, Any]:
-    """从分页拉取的近期真实战绩中聚合深度 PVP 画像指标"""
+    """从全赛季战绩中深度挖掘实战战斗画像、胜负归因、心态韧性与单日战神指标"""
     if not records_list:
         return {"count": 0}
 
+    # 按时间正序做连胜/连败/反弹/单日等序列分析
+    recs_asc = sorted(
+        [r for r in records_list if isinstance(r, dict)],
+        key=lambda x: float(x.get("ctime") or 0),
+    )
+    if not recs_asc:
+        return {"count": 0}
+
     damages: list[float] = []
-    dmg_rates: list[float] = []
     injures: list[float] = []
-    heals: list[float] = []
+    win_dmgs: list[float] = []
+    lose_dmgs: list[float] = []
+    win_injs: list[float] = []
+    lose_injs: list[float] = []
     win_gains: list[int] = []
     lose_losses: list[int] = []
-    max_streak = 0
+
+    max_win_streak = cur_w = 0
+    max_lose_streak = cur_l = 0
+    prev_l = 0
+    rebound_games = 0
+    rebound_wins = 0
+    zero_inj_wins = 0
+    carry_losses = 0
     mvp_in_sample = 0
 
-    # 按 4 个作战时段统计活跃与胜率
     slots: dict[str, dict[str, int]] = {
-        "清晨 (06-12点)": {"games": 0, "wins": 0},
-        "午后 (12-18点)": {"games": 0, "wins": 0},
-        "晚间 (18-24点)": {"games": 0, "wins": 0},
-        "深夜 (00-06点)": {"games": 0, "wins": 0},
+        "清晨 06-12": {"games": 0, "wins": 0},
+        "午后 12-18": {"games": 0, "wins": 0},
+        "晚间 18-24": {"games": 0, "wins": 0},
+        "深夜 00-06": {"games": 0, "wins": 0},
     }
+    days: dict[str, dict[str, int]] = {}
 
-    parsed_rows: list[dict[str, Any]] = []
-    for rec in records_list:
-        if not isinstance(rec, dict):
-            continue
+    for rec in recs_asc:
         is_win = int(rec.get("win") or 0) == 1
         raw_change = abs(int(rec.get("scoreChange") or 0))
-        signed_change = raw_change if is_win else -raw_change
+        if prev_l >= 2:
+            rebound_games += 1
+            if is_win:
+                rebound_wins += 1
+
         if is_win:
+            cur_w += 1
+            cur_l = 0
+            max_win_streak = max(max_win_streak, cur_w)
             if raw_change > 0:
                 win_gains.append(raw_change)
         else:
+            cur_l += 1
+            cur_w = 0
+            max_lose_streak = max(max_lose_streak, cur_l)
             if raw_change > 0:
                 lose_losses.append(raw_change)
+        prev_l = cur_l
 
-        streak = int(rec.get("winningStreak") or 0)
-        if streak > max_streak:
-            max_streak = streak
-
-        is_mvp = bool(rec.get("isMvp"))
-        if is_mvp:
+        if bool(rec.get("isMvp")):
             mvp_in_sample += 1
 
-        # 玩家本场战斗数据
         players = rec.get("players") or []
         p0 = players[0] if (isinstance(players, list) and players and isinstance(players[0], dict)) else {}
         dmg = float(p0.get("damage") or 0)
         dmg_r = float(p0.get("damageRate") or 0)
         inj = float(p0.get("injure") or 0)
-        heal = float(p0.get("heal") or 0)
         if dmg > 0:
             damages.append(dmg)
-        if dmg_r > 0:
-            dmg_rates.append(dmg_r)
-        if inj > 0:
+        if inj >= 0:
             injures.append(inj)
-        if heal > 0:
-            heals.append(heal)
+
+        if is_win:
+            win_dmgs.append(dmg)
+            win_injs.append(inj)
+            if inj == 0 and dmg > 0:
+                zero_inj_wins += 1
+        else:
+            lose_dmgs.append(dmg)
+            lose_injs.append(inj)
+            if dmg_r >= 0.52:
+                carry_losses += 1
 
         ctime = rec.get("ctime")
         if ctime:
             try:
                 ts = float(ctime) / (1000.0 if float(ctime) > 1e12 else 1.0)
-                hr = datetime.fromtimestamp(ts).hour
-                if 6 <= hr < 12:
-                    sk = "清晨 (06-12点)"
-                elif 12 <= hr < 18:
-                    sk = "午后 (12-18点)"
-                elif 18 <= hr < 24:
-                    sk = "晚间 (18-24点)"
-                else:
-                    sk = "深夜 (00-06点)"
+                dt = datetime.fromtimestamp(ts)
+                hr = dt.hour
+                sk = "清晨 06-12" if 6 <= hr < 12 else ("午后 12-18" if 12 <= hr < 18 else ("晚间 18-24" if 18 <= hr < 24 else "深夜 00-06"))
                 slots[sk]["games"] += 1
                 if is_win:
                     slots[sk]["wins"] += 1
+                dkey = dt.strftime("%m-%d")
+                dent = days.setdefault(dkey, {"games": 0, "wins": 0, "net": 0})
+                dent["games"] += 1
+                if is_win:
+                    dent["wins"] += 1
+                dent["net"] += raw_change if is_win else -raw_change
             except Exception:
                 pass
 
+    # 倒序列表用于展示最近 6 场明细
+    parsed_rows: list[dict[str, Any]] = []
+    for rec in reversed(recs_asc):
+        is_win = int(rec.get("win") or 0) == 1
+        raw_change = abs(int(rec.get("scoreChange") or 0))
+        players = rec.get("players") or []
+        p0 = players[0] if (isinstance(players, list) and players and isinstance(players[0], dict)) else {}
         grade_txt, _ = _format_grade(rec.get("grade"), rec.get("smallGrade"), rec.get("score"), rec.get("wuwoScore"))
         parsed_rows.append(
             {
                 "is_win": is_win,
-                "signed_change": signed_change,
+                "signed_change": raw_change if is_win else -raw_change,
                 "score": int(rec.get("score") or 0),
                 "grade_txt": grade_txt,
-                "streak": streak,
-                "is_mvp": is_mvp,
-                "damage": dmg,
-                "damage_rate": dmg_r,
-                "injure": inj,
-                "heal": heal,
-                "time": _fmt_ts_datetime(ctime),
+                "streak": int(rec.get("winningStreak") or 0),
+                "is_mvp": bool(rec.get("isMvp")),
+                "damage": float(p0.get("damage") or 0),
+                "damage_rate": float(p0.get("damageRate") or 0),
+                "injure": float(p0.get("injure") or 0),
+                "heal": float(p0.get("heal") or 0),
+                "time": _fmt_ts_datetime(rec.get("ctime")),
             }
         )
 
     avg_dmg = sum(damages) / len(damages) if damages else 0.0
     max_dmg = max(damages) if damages else 0.0
     avg_inj = sum(injures) / len(injures) if injures else 0.0
-    avg_heal = sum(heals) / len(heals) if heals else 0.0
     dmg_inj_ratio = (avg_dmg / avg_inj) if avg_inj > 0 else 0.0
+    win_avg_dmg = sum(win_dmgs) / len(win_dmgs) if win_dmgs else 0.0
+    lose_avg_dmg = sum(lose_dmgs) / len(lose_dmgs) if lose_dmgs else 0.0
+    win_avg_inj = sum(win_injs) / len(win_injs) if win_injs else 0.0
+    lose_avg_inj = sum(lose_injs) / len(lose_injs) if lose_injs else 0.0
     avg_win_gain = sum(win_gains) / len(win_gains) if win_gains else 0.0
     avg_lose_loss = sum(lose_losses) / len(lose_losses) if lose_losses else 0.0
+    rebound_wr = (rebound_wins / rebound_games) if rebound_games > 0 else None
 
-    # 最活跃时段 & 最高胜率时段（至少 3 场才评高胜时段）
     active_slot = max(slots.items(), key=lambda kv: kv[1]["games"])
     valid_wr_slots = [(k, v) for k, v in slots.items() if v["games"] >= 3]
     best_slot = max(valid_wr_slots, key=lambda kv: (kv[1]["wins"] / kv[1]["games"], kv[1]["games"])) if valid_wr_slots else active_slot
+
+    best_day = max(days.items(), key=lambda kv: kv[1]["net"]) if days else None
+    worst_day = min(days.items(), key=lambda kv: kv[1]["net"]) if days else None
+
+    # 自动生成一句实战胜负归因点评 + 趣味称号标签
+    insight = ""
+    if win_avg_inj > 0 and lose_avg_inj / win_avg_inj >= 1.6:
+        insight = f"胜负关键在防守拉扯：负场均承伤({_fmt_wan(lose_avg_inj)})是胜场({_fmt_wan(win_avg_inj)})的 {lose_avg_inj/win_avg_inj:.1f} 倍"
+    elif win_avg_dmg > 0 and lose_avg_dmg > 0 and win_avg_dmg / lose_avg_dmg >= 1.25:
+        insight = f"胜负关键在进攻压制：胜场均输出({_fmt_wan(win_avg_dmg)})明显高于负场({_fmt_wan(lose_avg_dmg)})"
+    elif rebound_wr is not None and rebound_games >= 3 and rebound_wr >= 0.7:
+        insight = f"心态极稳：2连败后反弹胜率高达 {rebound_wr*100:.0f}%（{rebound_wins}胜/{rebound_games}场）"
+    else:
+        insight = f"活跃 {len(days)} 天（日均 {len(parsed_rows)/max(1,len(days)):.1f} 场），胜场均加 +{avg_win_gain:.1f} / 负场均扣 -{avg_lose_loss:.1f}"
+
+    badges: list[tuple[str, tuple[int, int, int]]] = []
+    if rebound_wr is not None and rebound_games >= 3 and rebound_wr >= 0.75:
+        badges.append(("铁血止损王", (46, 128, 84)))
+    if zero_inj_wins >= 5:
+        badges.append((f"无伤碾压×{zero_inj_wins}", TEXT_GOLD_DARK))
+    if max_win_streak >= 5:
+        badges.append((f"最高{max_win_streak}连胜", (176, 118, 42)))
+    if best_day and best_day[1]["net"] >= 200:
+        badges.append((f"单日狂揽+{best_day[1]['net']}", (168, 76, 68)))
+    if carry_losses >= 3:
+        badges.append((f"虽败犹荣×{carry_losses}", (92, 114, 152)))
 
     return {
         "count": len(parsed_rows),
@@ -356,14 +417,28 @@ def _analyze_records(records_list: list[dict[str, Any]]) -> dict[str, Any]:
         "avg_dmg": avg_dmg,
         "max_dmg": max_dmg,
         "avg_inj": avg_inj,
-        "avg_heal": avg_heal,
         "dmg_inj_ratio": dmg_inj_ratio,
-        "max_streak": max_streak,
+        "win_avg_dmg": win_avg_dmg,
+        "lose_avg_dmg": lose_avg_dmg,
+        "win_avg_inj": win_avg_inj,
+        "lose_avg_inj": lose_avg_inj,
+        "max_streak": max_win_streak,
+        "max_lose_streak": max_lose_streak,
+        "rebound_games": rebound_games,
+        "rebound_wins": rebound_wins,
+        "rebound_wr": rebound_wr,
+        "zero_inj_wins": zero_inj_wins,
+        "carry_losses": carry_losses,
         "mvp_in_sample": mvp_in_sample,
         "avg_win_gain": avg_win_gain,
         "avg_lose_loss": avg_lose_loss,
         "active_slot": active_slot,
         "best_slot": best_slot,
+        "active_days": len(days),
+        "best_day": best_day,
+        "worst_day": worst_day,
+        "insight": insight,
+        "badges": badges[:4],
     }
 
 
@@ -400,14 +475,16 @@ async def render_zhige_card(
     *,
     game_mode: int = 1001,
     dimension: str = "10",
+    all_modes_overview: dict[int, dict[str, Any]] | None = None,
     force: bool = False,
 ) -> Path:
-    """绘制 2x 超清《燕云十六声》止戈论剑深度战绩分析长图"""
+    """绘制 2x 超清《燕云十六声》止戈深度战绩分析长图（支持五模式总览汇总 + 单模式超深度画像）"""
     ensure_dirs()
     dim_key, dim_label = resolve_zhige_dimension(dimension)
     season_id = int((season_info or {}).get("seasonId") or 0)
-    out_path = RENDERS_DIR / f"zhige_{qq_id}_{game_mode}_{dim_key}.png"
-    cache_key = f"{RENDER_CACHE_VER}|zhige_v2|{qq_id}|{season_id}|{game_mode}|{dim_key}|{fetched_at:.3f}" if fetched_at > 0 else ""
+    is_summary = bool(all_modes_overview)
+    out_path = RENDERS_DIR / f"zhige_{qq_id}_{'all_' if is_summary else ''}{game_mode}_{dim_key}.png"
+    cache_key = f"{RENDER_CACHE_VER}|zhige_v3|{qq_id}|{season_id}|{'all' if is_summary else 'single'}|{game_mode}|{dim_key}|{fetched_at:.3f}" if fetched_at > 0 else ""
     if not force:
         cached = _render_cache.get(out_path, cache_key)
         if cached is not None:
@@ -478,13 +555,15 @@ async def render_zhige_card(
     # 动态布局高度计算
     paper_bg = (242, 239, 233)
     header_h = 86
+    summary_bar_h = 122 if is_summary else 0
     overview_h = 224
     # 增强模块 1：流派对阵 & 天敌克制
     has_matchup = bool(own_wx or opp_wx_list)
     matchup_h = (64 + (62 if own_wx else 0) + len(opp_wx_list) * 56 + 14) if has_matchup else 0
-    # 增强模块 2：深度战斗画像（场均伤害/承伤/连胜/分差/黄金时段）
+    # 增强模块 2：超深度实战画像（8项核心指标 + 胜负归因对比 + 单日战神 + 黄金时段 + 称号标签）
     has_analytics = analytics.get("count", 0) > 0
-    analytics_h = 196 if has_analytics else 0
+    has_badges = bool(analytics.get("badges"))
+    analytics_h = (330 + (34 if has_badges else 0)) if has_analytics else 0
     # 近期趋势折线
     trend_h = 248 if points else 156
     # 近期战绩明细
@@ -492,7 +571,10 @@ async def render_zhige_card(
     rec_gap = 8
     records_h = (70 + len(show_rows) * rec_row_h + max(0, len(show_rows) - 1) * rec_gap) if show_rows else 136
 
-    total_h = PAD + header_h + 14 + overview_h + 14
+    total_h = PAD + header_h + 14
+    if is_summary:
+        total_h += summary_bar_h + 14
+    total_h += overview_h + 14
     if has_matchup:
         total_h += matchup_h + 14
     if has_analytics:
@@ -508,8 +590,10 @@ async def render_zhige_card(
     av_im = imgs.get(avatar_url)
     if av_im is not None:
         surface.paste_fit(av_im, (PAD + 16, y + 15), (56, 56), radius=10)
-    draw.text((PAD + 86, y + 15), f"{role_name} · 止戈论剑深度报告", font=fonts.get(23, bold=True), fill=TEXT_WHITE)
-    draw.text((PAD + 86, y + 50), f"{season_name}  ·  {mode_name}", font=fonts.get(15, bold=False), fill=(185, 189, 198))
+    top_title = f"{role_name} · 止戈全模式深度报告" if is_summary else f"{role_name} · 止戈{mode_name}报告"
+    draw.text((PAD + 86, y + 15), top_title, font=fonts.get(23, bold=True), fill=TEXT_WHITE)
+    sub_top = f"{season_name}  ·  主力模式：{mode_name}" if is_summary else f"{season_name}  ·  {mode_name}"
+    draw.text((PAD + 86, y + 50), sub_top, font=fonts.get(15, bold=False), fill=(185, 189, 198))
 
     pill_txt = f"全服 {rank_txt}" if rank_txt != "--" else f"状态：{mood_tag}"
     pf_top = fonts.get(15, bold=True)
@@ -523,8 +607,50 @@ async def render_zhige_card(
     )
     draw.text((CARD_W - PAD - 16 - pw_top + 12, y + 33), pill_txt, font=pf_top, fill=TEXT_GOLD)
 
-    # ==================== 2. 论剑·排位 总览卡片 ====================
-    y += header_h + 14
+    # ==================== 1.5 五模式总览汇总条（/止戈 汇总模式专属） ====================
+    if is_summary and all_modes_overview is not None:
+        y += header_h + 14
+        sx1, sy1, sx2, sy2 = PAD, y, CARD_W - PAD, y + summary_bar_h
+        draw.rounded_rectangle([(sx1, sy1), (sx2, sy2)], radius=14, fill=(252, 250, 247, 255), outline=(*BORDER_LIGHT, 255), width=1)
+        draw.rounded_rectangle([(sx1 + 18, sy1 + 14), (sx1 + 22, sy1 + 32)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
+        draw.text((sx1 + 30, sy1 + 12), "止戈五模式赛季汇总", font=fonts.get(17, bold=True), fill=TEXT_DARK)
+        sum_games_all = sum(int((v or {}).get("gameCount") or 0) for v in all_modes_overview.values())
+        st_r = f"全模式累计 {sum_games_all} 场  ·  下方展开主力模式"
+        draw.text((sx2 - 18 - _tw(st_r, fonts.get(12, bold=False)), sy1 + 16), st_r, font=fonts.get(12, bold=False), fill=TEXT_MUTED)
+
+        mode_order = [(1001, "论剑"), (1002, "争锋"), (1005, "群策"), (1003, "演武"), (1004, "天下争鸣")]
+        mgap = 8
+        mw = (INNER_W - 36 - mgap * 4) // 5
+        my = sy1 + 42
+        mh = 68
+        for mi, (mid, mlabel) in enumerate(mode_order):
+            mx = sx1 + 18 + mi * (mw + mgap)
+            mov = all_modes_overview.get(mid) or {}
+            m_has = bool(mov.get("hasData") or int(mov.get("gameCount") or 0) > 0)
+            is_main = mid == game_mode and m_has
+            bg_c = (248, 242, 228, 255) if is_main else ((248, 247, 244, 255) if m_has else (244, 243, 240, 255))
+            bd_c = (204, 168, 98, 255) if is_main else ((226, 220, 210, 255) if m_has else (234, 232, 228, 255))
+            draw.rounded_rectangle([(mx, my), (mx + mw, my + mh)], radius=9, fill=bg_c, outline=bd_c, width=2 if is_main else 1)
+
+            draw.text((mx + 10, my + 7), mlabel, font=fonts.get(13, bold=True), fill=TEXT_GOLD_DARK if is_main else (TEXT_DARK if m_has else TEXT_MUTED))
+            if is_main:
+                mf_m = fonts.get(10, bold=True)
+                draw.text((mx + mw - 8 - _tw("主力", mf_m), my + 9), "主力", font=mf_m, fill=TEXT_GOLD_DARK)
+
+            if m_has:
+                mg_txt, _ = _format_grade(mov.get("currentGrade"), mov.get("currentSmallGrade"), mov.get("currentScore"), mov.get("currentWuwoScore"))
+                mg_f = fonts.get(14, bold=True)
+                draw.text((mx + 10, my + 27), _clip_text(mg_txt, mg_f, mw - 18), font=mg_f, fill=TEXT_DARK)
+                ms_txt = f"{int(mov.get('gameCount') or 0)}场 · {_format_win_rate(mov.get('winRate'))}"
+                draw.text((mx + 10, my + 48), ms_txt, font=fonts.get(11, bold=False), fill=TEXT_SUB)
+            else:
+                draw.text((mx + 10, my + 32), "未参与", font=fonts.get(13, bold=False), fill=TEXT_MUTED)
+
+        y += summary_bar_h + 14
+    else:
+        y += header_h + 14
+
+    # ==================== 2. 主力/独立模式 总览卡片 ====================
     ox1, oy1, ox2, oy2 = PAD, y, CARD_W - PAD, y + overview_h
     draw.rounded_rectangle([(ox1, oy1), (ox2, oy2)], radius=14, fill=(252, 250, 247, 255), outline=(*BORDER_LIGHT, 255), width=1)
 
@@ -657,12 +783,12 @@ async def render_zhige_card(
 
         y += matchup_h + 14
 
-    # ==================== 4. 增强模块：深度实战画像 ====================
+    # ==================== 4. 增强模块：超深度实战画像（8大维度 + 胜负归因 + 单日战神 + 黄金时段） ====================
     if has_analytics:
         ax1, ay1, ax2, ay2 = PAD, y, CARD_W - PAD, y + analytics_h
         draw.rounded_rectangle([(ax1, ay1), (ax2, ay2)], radius=14, fill=(252, 250, 247, 255), outline=(*BORDER_LIGHT, 255), width=1)
         draw.rounded_rectangle([(ax1 + 18, ay1 + 18), (ax1 + 22, ay1 + 38)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
-        draw.text((ax1 + 30, ay1 + 15), "实战战斗画像", font=fonts.get(20, bold=True), fill=TEXT_DARK)
+        draw.text((ax1 + 30, ay1 + 15), "超深度实战画像", font=fonts.get(20, bold=True), fill=TEXT_DARK)
         is_full_season = game_count > 0 and analytics["count"] >= game_count
         sample_tip = (
             f"基于全赛季 {analytics['count']} 场实战数据全量聚合"
@@ -671,35 +797,62 @@ async def render_zhige_card(
         )
         draw.text((ax2 - 20 - _tw(sample_tip, fonts.get(13, bold=False)), ay1 + 20), sample_tip, font=fonts.get(13, bold=False), fill=TEXT_MUTED)
 
-        # 4 列核心战斗指标卡片
+        cur_ay = ay1 + 52
+        # 自动颁发的个人 PVP 趣味称号标签栏
+        if has_badges:
+            bx_cur = ax1 + 18
+            bf_tag = fonts.get(12, bold=True)
+            for b_txt, b_col in analytics["badges"]:
+                bw_t = int(_tw(b_txt, bf_tag)) + 18
+                draw.rounded_rectangle([(bx_cur, cur_ay), (bx_cur + bw_t, cur_ay + 24)], radius=12, fill=(247, 241, 228, 255), outline=(*b_col, 160), width=1)
+                draw.text((bx_cur + 9, cur_ay + 4), b_txt, font=bf_tag, fill=b_col)
+                bx_cur += bw_t + 8
+            cur_ay += 34
+
+        # 2 行 × 4 列（8 项深度实战核心指标）
         box_gap = 10
         box_w = (INNER_W - 36 - box_gap * 3) // 4
-        box_y = ay1 + 54
-        box_h = 84
+        box_h = 80
         gain_txt = f"+{analytics['avg_win_gain']:.1f} / -{analytics['avg_lose_loss']:.1f}" if (analytics["avg_win_gain"] or analytics["avg_lose_loss"]) else "--"
-        mvp_sub = f"全赛季 {analytics['mvp_in_sample']}次MVP" if is_full_season else f"近{analytics['count']}场 {analytics['mvp_in_sample']}次MVP"
-        cards4 = [
-            ("场均输出", _fmt_wan(analytics["avg_dmg"]), f"峰值 {_fmt_wan(analytics['max_dmg'])}", TEXT_GOLD_DARK),
-            ("场均承伤", _fmt_wan(analytics["avg_inj"]), f"伤承比 {analytics['dmg_inj_ratio']:.2f}", TEXT_DARK),
-            ("最高连胜", f"{analytics['max_streak']} 连胜", mvp_sub, (46, 128, 84)),
-            ("胜负均分差", gain_txt, "胜加分 / 负扣分", TEXT_DARK),
-        ]
-        for ci, (cl, cv, cs, ccol) in enumerate(cards4):
-            bx = ax1 + 18 + ci * (box_w + box_gap)
-            draw.rounded_rectangle([(bx, box_y), (bx + box_w, box_y + box_h)], radius=10, fill=(247, 244, 238, 255), outline=(232, 226, 216, 255), width=1)
-            draw.text((bx + 12, box_y + 10), cl, font=fonts.get(12, bold=False), fill=TEXT_SUB)
-            vf_c = fonts.get(20 if len(cv) <= 7 else 16, bold=True)
-            draw.text((bx + 12, box_y + 31), cv, font=vf_c, fill=ccol)
-            draw.text((bx + 12, box_y + 60), cs, font=fonts.get(11, bold=False), fill=TEXT_MUTED)
+        rb_wr = analytics["rebound_wr"]
+        rb_txt = f"{rb_wr * 100:.0f}%" if rb_wr is not None else "--"
+        rb_sub = f"2连败后 {analytics['rebound_wins']}胜/{analytics['rebound_games']}场" if analytics["rebound_games"] else "尚未出现2连败"
+        bday = analytics["best_day"]
+        bday_val = f"+{bday[1]['net']}分" if bday else "--"
+        bday_sub = f"{bday[0]} ({bday[1]['wins']}胜/{bday[1]['games']}场)" if bday else "--"
 
-        # 底部黄金作战时段条
+        cards8 = [
+            ("场均输出", _fmt_wan(analytics["avg_dmg"]), f"峰值 {_fmt_wan(analytics['max_dmg'])}", TEXT_GOLD_DARK),
+            ("胜/负场均承伤", f"{_fmt_wan(analytics['win_avg_inj'])} / {_fmt_wan(analytics['lose_avg_inj'])}", f"总伤承比 {analytics['dmg_inj_ratio']:.2f}", TEXT_DARK),
+            ("连胜 / 连败极值", f"{analytics['max_streak']}连胜 / {analytics['max_lose_streak']}连败", f"全赛季 {analytics['mvp_in_sample']}次MVP", (46, 128, 84)),
+            ("胜负均分差", gain_txt, "胜场均加 / 负场均扣", TEXT_DARK),
+            ("逆风反弹胜率", rb_txt, rb_sub, (46, 128, 84) if (rb_wr is not None and rb_wr >= 0.6) else TEXT_DARK),
+            ("无伤碾压局", f"{analytics['zero_inj_wins']} 场", "零承伤完胜对手", TEXT_GOLD_DARK if analytics["zero_inj_wins"] > 0 else TEXT_MUTED),
+            ("虽败犹荣局", f"{analytics['carry_losses']} 场", "败局但输出占比≥52%", (92, 114, 152)),
+            ("单日最强上分", bday_val, bday_sub, (168, 76, 68) if (bday and bday[1]["net"] > 0) else TEXT_DARK),
+        ]
+        for ci, (cl, cv, cs, ccol) in enumerate(cards8):
+            r, c = ci // 4, ci % 4
+            bx = ax1 + 18 + c * (box_w + box_gap)
+            by = cur_ay + r * (box_h + 10)
+            draw.rounded_rectangle([(bx, by), (bx + box_w, by + box_h)], radius=10, fill=(247, 244, 238, 255), outline=(232, 226, 216, 255), width=1)
+            draw.text((bx + 11, by + 9), cl, font=fonts.get(12, bold=False), fill=TEXT_SUB)
+            vf_c = fonts.get(19 if len(cv) <= 8 else 14, bold=True)
+            draw.text((bx + 11, by + 30), cv, font=vf_c, fill=ccol)
+            draw.text((bx + 11, by + 57), _clip_text(cs, fonts.get(11, bold=False), box_w - 20), font=fonts.get(11, bold=False), fill=TEXT_MUTED)
+
+        # 底部双信息条：胜负归因诊断 + 黄金作战时段
+        info_y = cur_ay + box_h * 2 + 20
+        draw.rounded_rectangle([(ax1 + 18, info_y), (ax2 - 18, info_y + 34)], radius=8, fill=(248, 241, 226, 255), outline=(228, 210, 174, 255), width=1)
+        draw.text((ax1 + 28, info_y + 8), f"深度诊断：{analytics['insight']}", font=fonts.get(13, bold=True), fill=(124, 92, 36))
+
         act_name, act_d = analytics["active_slot"]
         best_name, best_d = analytics["best_slot"]
         best_wr = (best_d["wins"] / best_d["games"] * 100.0) if best_d["games"] > 0 else 0.0
-        slot_y = ay1 + 150
+        slot_y = info_y + 42
         draw.rounded_rectangle([(ax1 + 18, slot_y), (ax2 - 18, slot_y + 34)], radius=8, fill=(246, 242, 234, 255))
-        slot_txt = f"最常出战时段：{act_name}（{act_d['games']}场）    |    高胜率时段：{best_name}（胜率 {best_wr:.1f}%）"
-        draw.text((ax1 + 30, slot_y + 8), slot_txt, font=fonts.get(13, bold=False), fill=(96, 86, 70))
+        slot_txt = f"活跃 {analytics['active_days']} 天  ·  最常出战：{act_name}（{act_d['games']}场）  |  高胜时段：{best_name}（胜率 {best_wr:.1f}%）"
+        draw.text((ax1 + 28, slot_y + 8), slot_txt, font=fonts.get(13, bold=False), fill=(96, 86, 70))
 
         y += analytics_h + 14
 

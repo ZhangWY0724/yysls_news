@@ -511,30 +511,55 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
             await reply(f"生成毕业率图出错：{exc}")
         return
 
-    # 12. 止戈深度战绩长图（支持论剑/争锋/群策/演武/天下争鸣 5 大模式 + 4 档趋势维度）
+    # 12. 止戈深度战绩长图（/止戈 自动五模式汇总+主力深度报告；指定模式则出独立深度报告）
     if cmd in ("止戈", "论剑", "争锋", "群策", "演武", "天下争鸣", "争鸣", "pvp", "zhige"):
         try:
             force = "刷新" in arg
-            game_mode, _ = resolve_zhige_mode(cmd, arg)
             dim_key, _ = resolve_zhige_dimension(arg)
             role_data, _, ts_r = await yysls_api.get_regional_data(binding, force_refresh=force)
-            zdata, _, ts_z = await yysls_api.get_zhige_data(
-                binding,
-                game_mode=game_mode,
-                dimension=dim_key,
-                force_refresh=force,
+
+            explicit_mode = cmd not in ("止戈", "pvp", "zhige") or any(
+                k in arg for k in ("论剑", "争锋", "群策", "演武", "天下争鸣", "争鸣")
             )
-            img_path = await render_zhige_card(
-                role_data,
-                zdata.get("season"),
-                zdata.get("overview"),
-                zdata.get("trend"),
-                zdata.get("records"),
-                binding.qq_id,
-                max(ts_r, ts_z),
-                game_mode=game_mode,
-                dimension=dim_key,
-            )
+            if explicit_mode:
+                game_mode, _ = resolve_zhige_mode(cmd, arg)
+                zdata, _, ts_z = await yysls_api.get_zhige_data(
+                    binding,
+                    game_mode=game_mode,
+                    dimension=dim_key,
+                    force_refresh=force,
+                )
+                img_path = await render_zhige_card(
+                    role_data,
+                    zdata.get("season"),
+                    zdata.get("overview"),
+                    zdata.get("trend"),
+                    zdata.get("records"),
+                    binding.qq_id,
+                    max(ts_r, ts_z),
+                    game_mode=game_mode,
+                    dimension=dim_key,
+                )
+            else:
+                zdata, _, ts_z = await yysls_api.get_zhige_summary_data(
+                    binding,
+                    dimension=dim_key,
+                    force_refresh=force,
+                )
+                all_ov_raw = zdata.get("all_overviews") or {}
+                all_ov = {int(k): v for k, v in all_ov_raw.items() if isinstance(v, dict)}
+                img_path = await render_zhige_card(
+                    role_data,
+                    zdata.get("season"),
+                    zdata.get("overview"),
+                    zdata.get("trend"),
+                    zdata.get("records"),
+                    binding.qq_id,
+                    max(ts_r, ts_z),
+                    game_mode=int(zdata.get("primary_mode") or 1001),
+                    dimension=dim_key,
+                    all_modes_overview=all_ov,
+                )
             await reply(image_path=img_path)
         except YyslsApiError as exc:
             await reply(f"查询止戈战绩失败：{exc}")
