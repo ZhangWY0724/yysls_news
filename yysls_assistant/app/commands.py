@@ -21,7 +21,12 @@ from app.renderer import (
     render_top_card,
 )
 from app.yysls_api import YyslsApiError, decode_jwt_meta, yysls_api
-from app.zhige_renderer import render_zhige_card, resolve_zhige_dimension, resolve_zhige_mode
+from app.zhige_renderer import (
+    render_zhige_card,
+    render_zhige_summary_card,
+    resolve_zhige_dimension,
+    resolve_zhige_mode,
+)
 
 
 def _extract_text_and_at(event: dict[str, Any]) -> tuple[str, list[int]]:
@@ -543,22 +548,16 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
             else:
                 zdata, _, ts_z = await yysls_api.get_zhige_summary_data(
                     binding,
-                    dimension=dim_key,
                     force_refresh=force,
                 )
                 all_ov_raw = zdata.get("all_overviews") or {}
                 all_ov = {int(k): v for k, v in all_ov_raw.items() if isinstance(v, dict)}
-                img_path = await render_zhige_card(
+                img_path = await render_zhige_summary_card(
                     role_data,
                     zdata.get("season"),
-                    zdata.get("overview"),
-                    zdata.get("trend"),
-                    zdata.get("records"),
+                    all_ov,
                     binding.qq_id,
                     max(ts_r, ts_z),
-                    game_mode=int(zdata.get("primary_mode") or 1001),
-                    dimension=dim_key,
-                    all_modes_overview=all_ov,
                 )
             await reply(image_path=img_path)
         except YyslsApiError as exc:

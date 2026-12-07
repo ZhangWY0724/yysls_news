@@ -1005,3 +1005,223 @@ async def render_zhige_card(
     surface.save_png(out_path)
     _render_cache.put(out_path, cache_key)
     return out_path
+
+
+async def render_zhige_summary_card(
+    role_data: dict[str, Any],
+    season_info: dict[str, Any] | None,
+    all_modes_overview: dict[int, dict[str, Any]],
+    qq_id: int,
+    fetched_at: float,
+    force: bool = False,
+) -> Path:
+    """绘制 2x 超清《燕云十六声》止戈五模式轻量汇总长图（/止戈 专属）"""
+    ensure_dirs()
+    season_id = int((season_info or {}).get("seasonId") or 0)
+    out_path = RENDERS_DIR / f"zhige_summary_{qq_id}.png"
+    cache_key = f"{RENDER_CACHE_VER}|zhige_summary_v1|{qq_id}|{season_id}|{fetched_at:.3f}" if fetched_at > 0 else ""
+    if not force:
+        cached = _render_cache.get(out_path, cache_key)
+        if cached is not None:
+            return cached
+
+    if not game_configs.is_ready():
+        await game_configs.refresh_all()
+
+    role_name = str(role_data.get("roleName") or "无名游侠")
+    avatar_url = game_configs.get_avatar_url(role_data.get("roleAvatar"))
+    season_name = str((season_info or {}).get("name") or "当前赛季")
+
+    mode_order = [
+        (1001, "论剑·排位", "/论剑"),
+        (1002, "争锋", "/争锋"),
+        (1005, "群策", "/群策"),
+        (1003, "演武", "/演武"),
+        (1004, "天下争鸣", "/天下争鸣"),
+    ]
+
+    mode_rows: list[dict[str, Any]] = []
+    need_urls: set[str] = set()
+    if avatar_url:
+        need_urls.add(avatar_url)
+
+    total_games = 0
+    weighted_wins = 0.0
+    total_mvp = 0
+    active_modes = 0
+
+    for mid, mname, cmd_hint in mode_order:
+        ov = all_modes_overview.get(mid) or {}
+        gc = int(ov.get("gameCount") or 0)
+        has_d = bool(ov.get("hasData") or gc > 0)
+        wr = float(ov.get("winRate") or 0.0)
+        mvp = int(ov.get("mvpCount") or 0)
+        own_wx = _resolve_wuxue_pair(ov.get("ownWuxueTop1")) if has_d else None
+        if own_wx:
+            for u in (own_wx["pic1"], own_wx["pic2"]):
+                if u:
+                    need_urls.add(u)
+        if has_d:
+            active_modes += 1
+            total_games += gc
+            weighted_wins += gc * wr
+            total_mvp += mvp
+
+        cur_g, cur_ww = _format_grade(ov.get("currentGrade"), ov.get("currentSmallGrade"), ov.get("currentScore"), ov.get("currentWuwoScore"))
+        max_g, _ = _format_grade(ov.get("maxGrade"), ov.get("maxSmallGrade"), ov.get("maxScore"), ov.get("maxWuwoScore"))
+        cur_sc = int(ov.get("currentWuwoScore") if cur_ww else (ov.get("currentScore") or 0))
+        mode_rows.append(
+            {
+                "mid": mid,
+                "name": mname,
+                "cmd_hint": cmd_hint,
+                "has_data": has_d,
+                "games": gc,
+                "win_rate": wr,
+                "latest10": float(ov.get("latest10WinRate") or 0.0),
+                "mvp": mvp,
+                "rank": ov.get("rank"),
+                "cur_grade": cur_g,
+                "cur_wuwo": cur_ww,
+                "max_grade": max_g,
+                "cur_score": cur_sc,
+                "own_wx": own_wx,
+            }
+        )
+
+    imgs = await _fetch_cached_images(need_urls)
+    overall_wr = (weighted_wins / total_games) if total_games > 0 else 0.0
+
+    # 动态高度：有数据的模式用 152px 卡片，未参与的模式折叠成 54px 紧凑行
+    paper_bg = (242, 239, 233)
+    header_h = 86
+    kpi_h = 86
+    gap = 12
+    cards_h = sum((154 if m["has_data"] else 54) for m in mode_rows) + gap * (len(mode_rows) - 1)
+    total_h = PAD + header_h + 14 + kpi_h + 16 + 30 + cards_h + 48
+
+    surface = _HiDPICanvas(CARD_W, total_h, (*paper_bg, 255))
+    draw = surface.draw
+
+    # 1. 顶部墨金标题栏
+    y = PAD
+    draw.rounded_rectangle([(PAD, y), (CARD_W - PAD, y + header_h)], radius=14, fill=(*BG_INK, 255))
+    av_im = imgs.get(avatar_url)
+    if av_im is not None:
+        surface.paste_fit(av_im, (PAD + 16, y + 15), (56, 56), radius=10)
+    draw.text((PAD + 86, y + 15), f"{role_name} · 止戈赛季总览", font=fonts.get(23, bold=True), fill=TEXT_WHITE)
+    draw.text((PAD + 86, y + 50), f"{season_name}  ·  五模式战绩汇总", font=fonts.get(15, bold=False), fill=(185, 189, 198))
+
+    pill_txt = f"已参与 {active_modes}/5 模式"
+    pf_top = fonts.get(15, bold=True)
+    pw_top = int(_tw(pill_txt, pf_top)) + 24
+    draw.rounded_rectangle(
+        [(CARD_W - PAD - 16 - pw_top, y + 26), (CARD_W - PAD - 16, y + 60)],
+        radius=17,
+        fill=(54, 58, 66, 255),
+        outline=(212, 178, 110, 175),
+        width=1,
+    )
+    draw.text((CARD_W - PAD - 16 - pw_top + 12, y + 33), pill_txt, font=pf_top, fill=TEXT_GOLD)
+
+    # 2. 全模式汇总 KPI 条
+    y += header_h + 14
+    draw.rounded_rectangle([(PAD, y), (CARD_W - PAD, y + kpi_h)], radius=14, fill=(252, 250, 247, 255), outline=(*BORDER_LIGHT, 255), width=1)
+    kpis = [
+        ("赛季总对局", f"{total_games} 场" if total_games > 0 else "0 场"),
+        ("综合总胜率", _format_win_rate(overall_wr) if total_games > 0 else "--"),
+        ("累计 MVP", f"{total_mvp} 次" if total_games > 0 else "--"),
+        ("活跃模式", f"{active_modes} 个"),
+    ]
+    col4 = INNER_W // 4
+    for i, (kl, kv) in enumerate(kpis):
+        cx = PAD + i * col4 + col4 // 2
+        if i > 0:
+            draw.line([(PAD + i * col4, y + 18), (PAD + i * col4, y + kpi_h - 18)], fill=(234, 229, 220, 255), width=1)
+        lf = fonts.get(13, bold=False)
+        vf = fonts.get(22, bold=True)
+        draw.text((cx - _tw(kl, lf) / 2, y + 16), kl, font=lf, fill=TEXT_SUB)
+        draw.text((cx - _tw(kv, vf) / 2, y + 40), kv, font=vf, fill=TEXT_GOLD_DARK if i == 1 and overall_wr >= 0.55 else TEXT_DARK)
+
+    # 3. 五模式分项卡片
+    y += kpi_h + 16
+    draw.rounded_rectangle([(PAD, y + 3), (PAD + 4, y + 22)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
+    draw.text((PAD + 12, y), "各模式赛季战绩", font=fonts.get(18, bold=True), fill=TEXT_DARK)
+    tip_r = "发 /论剑 /争锋 /群策 /演武 /天下争鸣 看深度报告"
+    draw.text((CARD_W - PAD - _tw(tip_r, fonts.get(12, bold=False)), y + 4), tip_r, font=fonts.get(12, bold=False), fill=TEXT_MUTED)
+    y += 30
+
+    for m in mode_rows:
+        cx1, cy1, cx2 = PAD, y, CARD_W - PAD
+        if m["has_data"]:
+            ch = 154
+            draw.rounded_rectangle([(cx1, cy1), (cx2, cy1 + ch)], radius=13, fill=(252, 250, 247, 255), outline=(218, 206, 182, 255), width=1)
+            # 顶部标题与指令提示
+            draw.rounded_rectangle([(cx1 + 16, cy1 + 14), (cx1 + 20, cy1 + 32)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
+            draw.text((cx1 + 28, cy1 + 12), m["name"], font=fonts.get(18, bold=True), fill=TEXT_DARK)
+            hint_s = f"深度报告：{m['cmd_hint']}"
+            hf_m = fonts.get(12, bold=True)
+            hw_m = int(_tw(hint_s, hf_m)) + 16
+            draw.rounded_rectangle([(cx2 - 16 - hw_m, cy1 + 12), (cx2 - 16, cy1 + 33)], radius=10, fill=(246, 239, 224, 255), outline=(218, 198, 158, 255), width=1)
+            draw.text((cx2 - 16 - hw_m + 8, cy1 + 15), hint_s, font=hf_m, fill=(138, 102, 40))
+
+            # 中间：段位 + 4 项数据
+            mid_y = cy1 + 46
+            # 段位小金标
+            draw.rounded_rectangle([(cx1 + 16, mid_y), (cx1 + 178, mid_y + 52)], radius=10, fill=(247, 241, 228, 255), outline=(216, 194, 152, 255), width=1)
+            draw.text((cx1 + 28, mid_y + 6), m["cur_grade"], font=fonts.get(18, bold=True), fill=TEXT_GOLD_DARK if m["cur_wuwo"] else TEXT_DARK)
+            sc_sub = f"无我 · {m['cur_score']}" if m["cur_wuwo"] else f"当前 {m['cur_score']} 分"
+            draw.text((cx1 + 28, mid_y + 30), sc_sub, font=fonts.get(12, bold=False), fill=TEXT_SUB)
+
+            # 右侧 4 列数据
+            sx = cx1 + 194
+            sw = (cx2 - 16 - sx) // 4
+            m_stats = [
+                ("最高段位", m["max_grade"], False),
+                ("对局数", f"{m['games']} 场", False),
+                ("总胜率", _format_win_rate(m["win_rate"]), m["win_rate"] >= 0.55),
+                ("近10场胜率", _format_win_rate(m["latest10"]), m["latest10"] >= 0.60),
+            ]
+            for si, (sl, sv, shi) in enumerate(m_stats):
+                scx = sx + si * sw + sw // 2
+                draw.text((scx - _tw(sv, fonts.get(18, bold=True)) / 2, mid_y + 5), sv, font=fonts.get(18, bold=True), fill=TEXT_GOLD_DARK if shi else TEXT_DARK)
+                draw.text((scx - _tw(sl, fonts.get(12, bold=False)) / 2, mid_y + 31), sl, font=fonts.get(12, bold=False), fill=TEXT_MUTED)
+
+            # 底部本命武学条
+            bot_y = cy1 + 110
+            draw.line([(cx1 + 16, bot_y - 4), (cx2 - 16, bot_y - 4)], fill=(236, 231, 222, 255), width=1)
+            if m["own_wx"]:
+                owx = m["own_wx"]
+                ix = cx1 + 18
+                for pu in (owx["pic1"], owx["pic2"]):
+                    im = imgs.get(pu)
+                    if im is not None:
+                        draw.rounded_rectangle([(ix, bot_y + 2), (ix + 28, bot_y + 30)], radius=6, fill=(44, 46, 52, 255), outline=(200, 174, 124, 255), width=1)
+                        surface.paste_fit(im, (ix + 2, bot_y + 4), (24, 24), radius=4)
+                        ix += 34
+                wx_s = f"主力流派：{owx['liupai']}（{owx['pair_name']}）" if owx["liupai"] else f"常用武学：{owx['pair_name']}"
+                draw.text((ix + 6, bot_y + 8), wx_s, font=fonts.get(13, bold=True), fill=TEXT_DARK)
+                mvp_s = f"MVP {m['mvp']} 次"
+                draw.text((cx2 - 18 - _tw(mvp_s, fonts.get(13, bold=False)), bot_y + 8), mvp_s, font=fonts.get(13, bold=False), fill=TEXT_SUB)
+            else:
+                draw.text((cx1 + 18, bot_y + 8), f"MVP {m['mvp']} 次", font=fonts.get(13, bold=False), fill=TEXT_SUB)
+            y += ch + gap
+        else:
+            # 未参与的模式：紧凑单行展示，清爽不占空间
+            ch = 54
+            draw.rounded_rectangle([(cx1, cy1), (cx2, cy1 + ch)], radius=11, fill=(248, 246, 242, 255), outline=(232, 228, 220, 255), width=1)
+            draw.rounded_rectangle([(cx1 + 16, cy1 + 18), (cx1 + 20, cy1 + 36)], radius=2, fill=(196, 192, 184, 255))
+            draw.text((cx1 + 28, cy1 + 16), m["name"], font=fonts.get(16, bold=True), fill=TEXT_SUB)
+            draw.text((cx1 + 128, cy1 + 18), "本赛季暂未参与", font=fonts.get(14, bold=False), fill=TEXT_MUTED)
+            draw.text((cx2 - 18 - _tw(m["cmd_hint"], fonts.get(12, bold=False)), cy1 + 19), m["cmd_hint"], font=fonts.get(12, bold=False), fill=(176, 172, 164))
+            y += ch + gap
+
+    # 页脚
+    ts_str = datetime.fromtimestamp(fetched_at).strftime("%Y-%m-%d %H:%M") if fetched_at else datetime.now().strftime("%Y-%m-%d %H:%M")
+    foot = f"燕云小助手 · 止戈五模式汇总 · 同步于 {ts_str}（发 /论剑 等指令查看单模式深度分析）"
+    ff = fonts.get(13, bold=False)
+    draw.text(((CARD_W - _tw(foot, ff)) / 2, total_h - 32), foot, font=ff, fill=TEXT_MUTED)
+
+    surface.save_png(out_path)
+    _render_cache.put(out_path, cache_key)
+    return out_path

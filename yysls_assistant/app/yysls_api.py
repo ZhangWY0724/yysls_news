@@ -226,13 +226,11 @@ class YyslsApiClient:
         self,
         binding: UserBinding,
         *,
-        dimension: str = "10",
-        max_record_pages: int = 30,
         force_refresh: bool = False,
     ) -> tuple[dict[str, Any], bool, float]:
-        """并发拉取止戈 5 大模式总览，并自动选中场次最多的主力模式拉取全赛季趋势与战绩"""
+        """并发拉取止戈 5 大模式总览（轻量汇总，无需翻页拉战绩，约 0.3s 完成）"""
         ttl = max(60, int(config_store.load().cache_ttl_minutes) * 60)
-        cache_key = f"zhige_summary_{dimension}"
+        cache_key = "zhige_summary_v2"
         if not force_refresh:
             cached, ts = db.get_cache(binding.qq_id, cache_key, ttl)
             if cached is not None:
@@ -257,69 +255,13 @@ class YyslsApiClient:
             ),
             return_exceptions=True,
         )
-        all_overviews: dict[int, dict[str, Any]] = {}
+        all_overviews: dict[str, dict[str, Any]] = {}
         for mid, res in zip(mode_ids, ov_results):
-            all_overviews[mid] = res if isinstance(res, dict) else {}
-
-        # 自动挑选场次最多的主力模式（全部为 0 时默认 1001 论剑）
-        primary_mode = max(mode_ids, key=lambda m: int(all_overviews[m].get("gameCount") or 0))
-        if int(all_overviews[primary_mode].get("gameCount") or 0) <= 0:
-            primary_mode = 1001
-
-        primary_ov = all_overviews[primary_mode]
-        base_params = {"seasonId": str(season_id), "gameMode": str(primary_mode)}
-        trend: dict[str, Any] = {}
-        records_all: list[dict[str, Any]] = []
-        total_rec = 0
-
-        if primary_ov.get("hasData") or int(primary_ov.get("gameCount") or 0) > 0:
-            tr_task = self._get(
-                "/game/zhige/trend",
-                binding.access_token,
-                {**base_params, "dimension": str(dimension)},
-            )
-            rec1_task = self._get(
-                "/game/zhige/records",
-                binding.access_token,
-                {**base_params, "pageNum": "1", "pageSize": "10"},
-            )
-            tr_res, rec1_res = await asyncio.gather(tr_task, rec1_task, return_exceptions=True)
-            if isinstance(tr_res, dict):
-                trend = tr_res
-            if isinstance(rec1_res, dict):
-                total_rec = int(rec1_res.get("total") or 0)
-                r1 = rec1_res.get("records") or []
-                if isinstance(r1, list):
-                    records_all.extend(r1)
-
-            pages_needed = min(max_record_pages, (total_rec + 9) // 10) if total_rec > 10 else 1
-            if pages_needed > 1:
-                sem = asyncio.Semaphore(5)
-
-                async def _fetch_page(pg: int) -> Any:
-                    async with sem:
-                        return await self._get(
-                            "/game/zhige/records",
-                            binding.access_token,
-                            {**base_params, "pageNum": str(pg), "pageSize": "10"},
-                        )
-
-                extra_results = await asyncio.gather(
-                    *(_fetch_page(pg) for pg in range(2, pages_needed + 1)),
-                    return_exceptions=True,
-                )
-                for er in extra_results:
-                    if isinstance(er, dict) and isinstance(er.get("records"), list):
-                        records_all.extend(er["records"])
+            all_overviews[str(mid)] = res if isinstance(res, dict) else {}
 
         bundle = {
             "season": cur_season or {"seasonId": season_id, "name": "当前赛季"},
             "all_overviews": all_overviews,
-            "primary_mode": primary_mode,
-            "overview": primary_ov,
-            "trend": trend,
-            "records": records_all,
-            "total_records": total_rec,
         }
         ts = db.set_cache(binding.qq_id, cache_key, bundle)
         return bundle, False, ts
