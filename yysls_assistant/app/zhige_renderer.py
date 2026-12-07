@@ -641,7 +641,12 @@ async def render_zhige_card(
         draw.rounded_rectangle([(ax1, ay1), (ax2, ay2)], radius=14, fill=(252, 250, 247, 255), outline=(*BORDER_LIGHT, 255), width=1)
         draw.rounded_rectangle([(ax1 + 18, ay1 + 18), (ax1 + 22, ay1 + 38)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
         draw.text((ax1 + 30, ay1 + 15), "实战战斗画像", font=fonts.get(20, bold=True), fill=TEXT_DARK)
-        sample_tip = f"基于近 {analytics['count']} 场实战数据聚合分析"
+        is_full_season = game_count > 0 and analytics["count"] >= game_count
+        sample_tip = (
+            f"基于全赛季 {analytics['count']} 场实战数据全量聚合"
+            if is_full_season
+            else f"基于近 {analytics['count']} 场实战数据聚合分析"
+        )
         draw.text((ax2 - 20 - _tw(sample_tip, fonts.get(13, bold=False)), ay1 + 20), sample_tip, font=fonts.get(13, bold=False), fill=TEXT_MUTED)
 
         # 4 列核心战斗指标卡片
@@ -650,10 +655,11 @@ async def render_zhige_card(
         box_y = ay1 + 54
         box_h = 84
         gain_txt = f"+{analytics['avg_win_gain']:.1f} / -{analytics['avg_lose_loss']:.1f}" if (analytics["avg_win_gain"] or analytics["avg_lose_loss"]) else "--"
+        mvp_sub = f"全赛季 {analytics['mvp_in_sample']}次MVP" if is_full_season else f"近{analytics['count']}场 {analytics['mvp_in_sample']}次MVP"
         cards4 = [
             ("场均输出", _fmt_wan(analytics["avg_dmg"]), f"峰值 {_fmt_wan(analytics['max_dmg'])}", TEXT_GOLD_DARK),
             ("场均承伤", _fmt_wan(analytics["avg_inj"]), f"伤承比 {analytics['dmg_inj_ratio']:.2f}", TEXT_DARK),
-            ("最高连胜", f"{analytics['max_streak']} 连胜", f"近{analytics['count']}场 {analytics['mvp_in_sample']}次MVP", (46, 128, 84)),
+            ("最高连胜", f"{analytics['max_streak']} 连胜", mvp_sub, (46, 128, 84)),
             ("胜负均分差", gain_txt, "胜加分 / 负扣分", TEXT_DARK),
         ]
         for ci, (cl, cv, cs, ccol) in enumerate(cards4):

@@ -150,10 +150,10 @@ class YyslsApiClient:
         *,
         game_mode: int = 1001,
         dimension: str = "10",
-        max_record_pages: int = 3,
+        max_record_pages: int = 30,
         force_refresh: bool = False,
     ) -> tuple[dict[str, Any], bool, float]:
-        """拉取止戈论剑全套数据（赛季 + 总览 + 趋势 + 近期最多30场战绩明细），带本地缓存"""
+        """拉取止戈论剑全套数据（赛季 + 总览 + 趋势 + 全赛季最多300场战绩明细），带本地缓存与并发限流"""
         ttl = max(60, int(config_store.load().cache_ttl_minutes) * 60)
         cache_key = f"zhige_{game_mode}_{dimension}"
         if not force_refresh:
@@ -190,18 +190,23 @@ class YyslsApiClient:
             if isinstance(r1, list):
                 records_all.extend(r1)
 
-        # 补充拉取第 2~3 页战绩用于深度实战画像统计（最多 30 场）
+        # 5 并发翻页拉取全赛季战绩（上限 30 页 = 300 场，约 2~3 秒完成并缓存 30 分钟）
         pages_needed = min(max_record_pages, (total_rec + 9) // 10) if total_rec > 10 else 1
         if pages_needed > 1:
-            extra_tasks = [
-                self._get(
-                    "/game/zhige/records",
-                    binding.access_token,
-                    {**base_params, "pageNum": str(pg), "pageSize": "10"},
-                )
-                for pg in range(2, pages_needed + 1)
-            ]
-            extra_results = await asyncio.gather(*extra_tasks, return_exceptions=True)
+            sem = asyncio.Semaphore(5)
+
+            async def _fetch_page(pg: int) -> Any:
+                async with sem:
+                    return await self._get(
+                        "/game/zhige/records",
+                        binding.access_token,
+                        {**base_params, "pageNum": str(pg), "pageSize": "10"},
+                    )
+
+            extra_results = await asyncio.gather(
+                *(_fetch_page(pg) for pg in range(2, pages_needed + 1)),
+                return_exceptions=True,
+            )
             for er in extra_results:
                 if isinstance(er, dict) and isinstance(er.get("records"), list):
                     records_all.extend(er["records"])
