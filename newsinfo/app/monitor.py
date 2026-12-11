@@ -331,6 +331,18 @@ class MonitorManager:
         preserve_status: RecordStatus | None = None,
     ) -> DynamicRecord:
         cfg = storage.load_config()
+
+        # 监控捕获到新动态且启用了 SnowLuma 自动推送时，先发一条纯文字预告，再耗时拉图渲染
+        if push and cfg.snowluma.enabled:
+            pre_targets = [t for t in cfg.snowluma.targets if t.enabled]
+            for sl_t in pre_targets:
+                try:
+                    ok_pre, msg_pre = await snowluma_service.send_pre_notice(sl_t, dyn, cfg=cfg.snowluma)
+                    label = f"SL·{sl_t.name or sl_t.target_id}"
+                    self.log("INFO" if ok_pre else "WARN", f"动态 {dyn.dynamic_id} 预通知 ({label}): {msg_pre}")
+                except Exception as exc:
+                    self.log("WARN", f"动态 {dyn.dynamic_id} 预通知发送异常: {exc}")
+
         await self._enrich_if_opus(dyn)
         filename = f"dyn_{dyn.uid}_{dyn.dynamic_id}.png"
         out_path = RENDERS_DIR / filename

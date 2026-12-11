@@ -448,6 +448,19 @@ class SnowLumaService:
         segs = [{"type": "text", "data": {"text": text}}]
         return await self._send_segments(target_type, target_id, segs)
 
+    async def send_pre_notice(
+        self,
+        target: SnowLumaTarget,
+        dyn: ParsedDynamic,
+        cfg: SnowLumaConfig | None = None,
+    ) -> tuple[bool, str]:
+        """监控捕获新动态时先发一条纯文字预告，再进行耗时的素材下载与拼图渲染"""
+        sl_cfg = cfg or storage.load_config().snowluma
+        author = dyn.author_name or f"UID {dyn.uid}"
+        text = f"📢 【{author}】有新动态啦，正在获取并生成长图中，请稍候..."
+        segs = [{"type": "text", "data": {"text": text}}]
+        return await self._send_segments(target.target_type, target.target_id, segs, cfg=sl_cfg)
+
     async def send_dynamic_image(
         self,
         target: SnowLumaTarget,
