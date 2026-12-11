@@ -46,7 +46,7 @@ CARD_W = 800
 PAD = 24
 INNER_W = CARD_W - PAD * 2
 RENDER_SCALE = 2  # 2x 视网膜高清超采样（物理宽 1600px），避免 QQ 压图与小字基线失真
-RENDER_CACHE_VER = "2x_v2"  # 渲染样式版本号，升级视觉排版时修改此值即可自动失效旧 PNG 缓存
+RENDER_CACHE_VER = "2x_v3"  # 渲染样式版本号，升级视觉排版时修改此值即可自动失效旧 PNG 缓存
 RENDER_META_FILE = RENDERS_DIR / "_render_meta.json"
 EXPLORE_BG_DIR = BASE_DIR / "assets" / "explore_bg"
 
@@ -1129,13 +1129,13 @@ async def render_equip_attr_card(data: dict[str, Any], qq_id: int, fetched_at: f
     draw.rounded_rectangle([(PAD, y), (CARD_W - PAD, y + attr_box_h)], radius=12, fill=(*BG_CARD, 255), outline=(*BORDER_LIGHT, 255), width=1)
     draw.text((PAD + 16, y + 12), "五维与战斗属性面板", font=fonts.get(19, bold=True), fill=TEXT_DARK)
 
-    # 五维横条
+    # 五维横条（严格对齐官网 equip_prop.txt：CON=体、AGI=御、CRI=敏、BAS=势、STR=劲）
     dims = [
         ("体", five.get("con")),
-        ("力", five.get("str")),
-        ("敏", five.get("agi")),
+        ("御", five.get("agi")),
+        ("敏", five.get("cri")),
         ("势", five.get("bas")),
-        ("劲", five.get("cri")),
+        ("劲", five.get("str")),
     ]
     dim_w = (INNER_W - 32 - 40) // 5
     for idx, (dn, dv) in enumerate(dims):

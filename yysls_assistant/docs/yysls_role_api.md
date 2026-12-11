@@ -150,7 +150,7 @@
   - `xinliVal` / `xinliMaxVal`：当前心力 / 心力上限（如 `170 / 600`）
   - `buganVal` / `buganLastTime`：不肝（么玉）数值及更新时间
 - **`fiveDimVo`（五维）**：
-  - `con`（体）、`str`（力）、`agi`（敏）、`bas`（势）、`cri`（劲/会心相关）
+  - `con`（体）、`agi`（御）、`cri`（敏）、`bas`（势）、`str`（劲）
 - **`xiuWeiAttrV2Vo`（完整战斗属性）**：
   - `hpMax`（最大气血）、`minWAtk` / `maxWAtK`（最小/最大外功攻击）、`wdef`（外功防御）
   - `acr`（精准率）、`cri`（会心率）、`bash`（会意率）、`directCriProb`（直接会心率）、`directBashProb`（直接会意率）
