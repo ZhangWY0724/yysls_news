@@ -789,7 +789,7 @@ async def render_pve_list_card(
     qq_id: int,
     fetched_at: float,
     *,
-    filter_label: str = "战报",
+    filter_label: str = "PVE副本",
     cmd_hint: str | None = None,
     force: bool = False,
 ) -> Path:

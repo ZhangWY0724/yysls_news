@@ -125,8 +125,7 @@ def build_help_text(prefix: str) -> str:
         f"• {prefix}探索 [@群友]  生成八大区域探索度与四项采集明细长图\n"
         f"• {prefix}止戈 / {prefix}pvp / {prefix}论剑 / {prefix}争锋 / {prefix}群策 / {prefix}演武 / {prefix}天下争鸣 [10|30|7天|赛季] [@群友]  生成止戈汇总或单模式深度战绩长图\n"
         f"• {prefix}扫码绑定 / {prefix}大神绑定  仅限私聊，网易大神扫码绑定（专用于侠境/试剑 PVE 战报）\n"
-        f"• {prefix}pve / {prefix}副本 [编号|刷新] [@群友]  默认查近期全部副本记录列表（不区分侠境/试剑），加编号查单场战报\n"
-        f"• {prefix}侠境 / {prefix}试剑 / {prefix}战报 [编号|列表|刷新] [@群友]  默认查最新单场双Boss整场战报、技能明细与全队数据\n"
+        f"• {prefix}pve / {prefix}副本 / {prefix}侠境 / {prefix}试剑 [编号|刷新] [@群友]  默认查副本记录列表（{prefix}pve不区分侠境/试剑），加编号查单场双Boss整场战报\n"
         f"• {prefix}大神解绑  解除网易大神扫码绑定（不影响小程序绑定）\n"
         f"• {prefix}刷新  跳过 30 分钟缓存，立即拉取最新数据\n"
         f"• {prefix}开启提醒 [私聊|群聊] / {prefix}关闭提醒  心力/体力快满自动提醒\n"
@@ -337,7 +336,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
             await reply("你尚未绑定燕云角色。")
         return
 
-    # 3.5 网易大神独立通道：扫码绑定 / 解绑 / 侠境 / 试剑 / 战报（与小程序绑定严格隔离，绝不混用）
+    # 3.5 网易大神独立通道：扫码绑定 / 解绑 / pve / 侠境 / 试剑（与小程序绑定严格隔离，绝不混用）
     if cmd in ("扫码绑定", "大神绑定", "绑定大神", "dsbind"):
         if msg_type == "group":
             await reply(
@@ -373,7 +372,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
                             f"网易大神扫码绑定成功！\n"
                             f"角色：{ds_b.role_name}（ID：{ds_b.role_id}）\n"
                             f"大神昵称：{ds_b.ds_nick or '已绑定'}\n"
-                            f"现在可以在群里或私聊发送 {prefix}侠境、{prefix}试剑、{prefix}战报 查看全队 DPS 与技能明细啦！\n"
+                            f"现在可以在群里或私聊发送 {prefix}pve、{prefix}侠境、{prefix}试剑 查看副本记录与单场全队明细啦！\n"
                             f"（注：如需查面板/装备/毕业率/体力/探索/止戈，仍需单独通过 {prefix}绑定 绑定小程序）"
                         ),
                     )
@@ -398,7 +397,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
             await reply("你尚未通过网易大神扫码绑定角色。")
         return
 
-    if cmd in ("pve", "副本", "侠境", "百业侠境", "试剑", "战报", "xiajing", "shijian"):
+    if cmd in ("pve", "副本", "侠境", "百业侠境", "试剑", "xiajing", "shijian"):
         other_ats_ds = [q for q in at_list if q != bot_qq]
         ds_target_qq = other_ats_ds[0] if other_ats_ds else user_id
         ds_binding = db.get_dashen_binding(ds_target_qq)
@@ -417,10 +416,8 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
             num_m = re.search(r"\b(\d{1,2})\b", arg)
             has_num = num_m is not None
             pick_idx = max(1, int(num_m.group(1))) if num_m else 1
-            # /pve 与 /副本 未指定编号时默认直接输出近期全部副本记录列表；指定编号（如 /pve 1）则查单场明细
-            want_list = any(k in arg for k in ("列表", "记录", "目录", "list")) or (
-                cmd in ("pve", "副本") and not has_num
-            )
+            # 统一规则：未带编号时默认输出记录列表，带具体编号（如 /侠境 1、/pve 2）才输出单场明细
+            want_list = not has_num or any(k in arg for k in ("列表", "记录", "目录", "list"))
 
             list_data, _, ts_l = await dashen_api.get_pve_battle_list(ds_binding, force_refresh=force)
             all_records = list_data.get("records") or []
@@ -438,13 +435,13 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
                 filter_label = "试剑"
                 cmd_hint = "试剑"
             else:
-                # /pve /副本 /战报 默认查询全部副本记录，不区分侠境与试剑
+                # /pve /副本 默认查询全部副本记录，不区分侠境与试剑
                 filtered = list(all_records)
                 filter_label = "PVE副本"
                 cmd_hint = "pve"
 
             if not filtered:
-                await reply(f"近期暂无【{filter_label}】通关记录（可发送 {prefix}pve 列表 查看全部 PVE 记录）。")
+                await reply(f"近期暂无【{filter_label}】通关记录（可发送 {prefix}pve 查看全部 PVE 记录）。")
                 return
 
             if want_list:
