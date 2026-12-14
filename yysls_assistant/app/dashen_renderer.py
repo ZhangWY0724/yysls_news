@@ -246,7 +246,7 @@ async def render_pve_battle_card(
     out_path = RENDERS_DIR / f"pve_{qq_id}_{filter_label}_{bid_hash}.png"
     # 基于内容指纹生成缓存键：即使列表接口 30 分钟后重新拉取，只要近期场次与计数未变，绝不重复生图
     cache_key = (
-        f"{RENDER_CACHE_VER}|pve_v2|{qq_id}|{target_role_id}|{filter_label}|{cmd_name}|{bid_hash}|"
+        f"{RENDER_CACHE_VER}|pve_v3|{qq_id}|{target_role_id}|{filter_label}|{cmd_name}|{bid_hash}|"
         f"{recent_sig}|{xj_cnt_sig}|{club_xj_sig}"
     )
     if not force:
@@ -435,8 +435,8 @@ async def render_pve_battle_card(
 
     xj_cnt = int(list_meta.get("xiajingPassCount") or 0)
     club_xj_cnt = int(list_meta.get("clubXiajingPassCount") or 0)
-    badge_r = f"侠境 {xj_cnt}  |  百业 {club_xj_cnt}"
-    bf_r = fonts.get(12, bold=True)
+    badge_r = f"赛季通关：侠境 {xj_cnt} 次 · 百业 {club_xj_cnt} 次"
+    bf_r = fonts.get(11, bold=True)
     bx0_r, _, bx1_r, _ = bf_r.getbbox(badge_r)
     bw_r = (bx1_r - bx0_r) / RENDER_SCALE + 22
     _draw_pill(
@@ -801,7 +801,7 @@ async def render_pve_list_card(
     xj_cnt_sig = int(list_meta.get("xiajingPassCount") or 0)
     club_xj_sig = int(list_meta.get("clubXiajingPassCount") or 0)
     out_path = RENDERS_DIR / f"pve_list_{qq_id}_{filter_label}.png"
-    cache_key = f"{RENDER_CACHE_VER}|pve_list_v1|{qq_id}|{role_name}|{filter_label}|{cmd_name}|{sig}|{xj_cnt_sig}|{club_xj_sig}"
+    cache_key = f"{RENDER_CACHE_VER}|pve_list_v2|{qq_id}|{role_name}|{filter_label}|{cmd_name}|{sig}|{xj_cnt_sig}|{club_xj_sig}"
     if not force:
         cached = _render_cache.get(out_path, cache_key)
         if cached is not None:
@@ -837,8 +837,8 @@ async def render_pve_list_card(
 
     xj_cnt = int(list_meta.get("xiajingPassCount") or 0)
     club_xj_cnt = int(list_meta.get("clubXiajingPassCount") or 0)
-    badge_r = f"侠境 {xj_cnt}  |  百业 {club_xj_cnt}"
-    bf_r = fonts.get(12, bold=True)
+    badge_r = f"赛季通关：侠境 {xj_cnt} 次 · 百业 {club_xj_cnt} 次"
+    bf_r = fonts.get(11, bold=True)
     bx0_r, _, bx1_r, _ = bf_r.getbbox(badge_r)
     bw_r = (bx1_r - bx0_r) / RENDER_SCALE + 22
     _draw_pill(draw, hx2 - 18 - bw_r, hy1 + 20, badge_r, bf_r, (50, 54, 62), TEXT_GOLD, pad_x=11, height=24, radius=12, outline=(212, 176, 102, 150))
