@@ -465,12 +465,25 @@
           </div>
 
           <div class="split-2">
-            <div class="card" style="margin-bottom:0;">
-              <div class="card-head">
-                <h3>已绑定角色列表</h3>
-                <button class="btn btn-ghost btn-sm" onclick="loadBindings()">刷新列表</button>
+            <div style="display:flex;flex-direction:column;gap:18px;">
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-head">
+                  <h3>已绑定角色列表（微信小程序通道）</h3>
+                  <button class="btn btn-ghost btn-sm" onclick="loadBindings()">刷新列表</button>
+                </div>
+                <div id="bindList" class="bind-list"></div>
               </div>
-              <div id="bindList" class="bind-list"></div>
+
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-head">
+                  <div>
+                    <h3>网易大神扫码绑定列表（专用于侠境 / 试剑 PVE 战报）</h3>
+                    <div class="muted" style="margin-top:3px;">玩家私聊机器人发送 <code>/扫码绑定</code> 后自动入库，与上方小程序通道严格隔离、互不干扰。</div>
+                  </div>
+                  <button class="btn btn-ghost btn-sm" onclick="loadDashenBindings()">刷新列表</button>
+                </div>
+                <div id="dashenBindList" class="bind-list"></div>
+              </div>
             </div>
 
             <div style="display:flex;flex-direction:column;gap:18px;">
@@ -503,6 +516,8 @@
                   <div class="cmd-item"><span class="cmd-code">/体力 /心力 /日常</span><span class="muted">当前资源与回满时间预估</span></div>
                   <div class="cmd-item"><span class="cmd-code">/鹅 /鹅力 /战力 /探索</span><span class="muted">造诣折线图与八大区域探索图</span></div>
                   <div class="cmd-item"><span class="cmd-code">/top /排行 /榜单</span><span class="muted">全库武林造诣榜 TOP 10 与我的排名</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/扫码绑定 /大神绑定</span><span class="muted">私聊扫码绑定网易大神（仅侠境/试剑）</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/侠境 /试剑 /战报 [编号|列表]</span><span class="muted">单场双Boss整场战报、技能明细与全队榜</span></div>
                   <div class="cmd-item"><span class="cmd-code">/开启提醒 [群聊|私聊]</span><span class="muted">配置心力/体力快满提醒</span></div>
                 </div>
               </div>
@@ -941,6 +956,64 @@
       await loadBindings();
     }
 
+    async function loadDashenBindings() {
+      try {
+        const res = await api("/api/dashen/bindings");
+        const items = res.items || [];
+        const box = document.getElementById("dashenBindList");
+        if (!box) return;
+        if (!items.length) {
+          box.innerHTML = `<div class="muted" style="padding:12px 0;">暂无网易大神扫码绑定记录。玩家私聊机器人发送 <code>/扫码绑定</code> 即可扫码绑定并查询侠境/试剑战报。</div>`;
+          return;
+        }
+        box.innerHTML = items.map(b => `
+          <div class="bind-row">
+            <div style="min-width:0;flex:1;">
+              <div class="row" style="gap:8px;flex-wrap:wrap;">
+                <span style="font-weight:700;font-size:14px;">${escapeHtml(b.role_name || "未命名角色")}</span>
+                <span class="badge gold">QQ: ${b.qq_id}</span>
+                <span class="badge info">大神: ${escapeHtml(b.ds_nick || "-")}</span>
+              </div>
+              <div class="muted" style="margin-top:4px;">
+                角色ID: ${escapeHtml(b.role_id || "-")} · 服: ${escapeHtml(b.server_id || "-")} · 更新于 ${escapeHtml(b.updated_at || "-")}
+              </div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" onclick="previewDashenCard(${b.qq_id}, 'xiajing')">侠境战报</button>
+              <button class="btn btn-blue btn-sm" onclick="previewDashenCard(${b.qq_id}, 'shijian')">试剑战报</button>
+              <button class="btn btn-ghost btn-sm" onclick="previewDashenCard(${b.qq_id}, 'list')">记录列表</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteDashenBind(${b.qq_id})">解绑大神</button>
+            </div>
+          </div>
+        `).join("");
+      } catch (e) {}
+    }
+
+    async function previewDashenCard(qq, kind) {
+      const labels = {
+        xiajing: ["正在绘制最新单场侠境双Boss整场战报...", `QQ ${qq} · 侠境整场战报`],
+        shijian: ["正在绘制最新试剑战报长图...", `QQ ${qq} · 试剑战报`],
+        latest: ["正在绘制最新 PVE 秘境战报...", `QQ ${qq} · 最新秘境战报`],
+        list: ["正在绘制 PVE 秘境通关记录列表...", `QQ ${qq} · 秘境通关记录`],
+      };
+      const [toastMsg, title] = labels[kind] || labels.xiajing;
+      showToast(toastMsg);
+      try {
+        const res = await api(`/api/dashen/bindings/${qq}/preview/${kind}`, { method: "POST" });
+        openModal(title, res.image_url);
+      } catch (e) {
+        showToast("生成失败: " + e.message);
+      }
+    }
+
+    async function deleteDashenBind(qq) {
+      if (!confirm(`确定解除 QQ ${qq} 的网易大神扫码绑定吗？（不影响小程序绑定）`)) return;
+      await api(`/api/dashen/bindings/${qq}`, { method: "DELETE" });
+      showToast("已解除网易大神绑定");
+      await loadStatus();
+      await loadDashenBindings();
+    }
+
     async function saveSettings() {
       const allowedGroups = Array.from(groupState.selected).sort((a, b) => a - b);
       const payload = {
@@ -1186,6 +1259,7 @@
     loadStatus();
     loadGroups();
     loadBindings();
+    loadDashenBindings();
     loadLogs();
     setInterval(() => { loadStatus(); loadLogs(); }, 15000);
   </script>

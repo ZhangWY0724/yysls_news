@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 from datetime import datetime, timedelta
@@ -7,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from app.config import config_store
+from app.dashen_api import DashenApiError, DashenAuthExpiredError, dashen_api
+from app.dashen_renderer import render_pve_battle_card, render_pve_list_card
 from app.db import UserBinding, db
 from app.game_configs import REGION_SCORE_FIELDS
 from app.graduation_engine import UnsupportedLiupaiError
@@ -121,6 +124,9 @@ def build_help_text(prefix: str) -> str:
         f"• {prefix}top / {prefix}排行 / {prefix}榜单  查看全库武林造诣榜 TOP 10 与我的排名\n"
         f"• {prefix}探索 [@群友]  生成八大区域探索度与四项采集明细长图\n"
         f"• {prefix}止戈 / {prefix}pvp / {prefix}论剑 / {prefix}争锋 / {prefix}群策 / {prefix}演武 / {prefix}天下争鸣 [10|30|7天|赛季] [@群友]  生成止戈汇总或单模式深度战绩长图\n"
+        f"• {prefix}扫码绑定 / {prefix}大神绑定  仅限私聊，网易大神扫码绑定（专用于侠境/试剑 PVE 战报）\n"
+        f"• {prefix}侠境 / {prefix}试剑 / {prefix}战报 [编号|列表|刷新] [@群友]  生成单场双Boss整场战报、技能明细与全队数据图\n"
+        f"• {prefix}大神解绑  解除网易大神扫码绑定（不影响小程序绑定）\n"
         f"• {prefix}刷新  跳过 30 分钟缓存，立即拉取最新数据\n"
         f"• {prefix}开启提醒 [私聊|群聊] / {prefix}关闭提醒  心力/体力快满自动提醒\n"
         f"• {prefix}解绑  解除角色绑定并清除本地记录\n"
@@ -332,6 +338,156 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
             await reply("已解除你的角色绑定并清除本地缓存与 Token。")
         else:
             await reply("你尚未绑定燕云角色。")
+        return
+
+    # 3.5 网易大神独立通道：扫码绑定 / 解绑 / 侠境 / 试剑 / 战报（与小程序绑定严格隔离，绝不混用）
+    if cmd in ("扫码绑定", "大神绑定", "绑定大神", "dsbind"):
+        if msg_type == "group":
+            await reply(
+                f"为防止群内他人误扫导致账号串绑，请不要在群里发起扫码！\n"
+                f"请私聊我发送：{prefix}扫码绑定",
+                quote=False,
+            )
+            return
+        try:
+            session = await dashen_api.start_qr_session(user_id)
+            await reply(
+                content=(
+                    "请打开手机【网易大神 App】-> 首页右上角【扫一扫】扫描下方二维码（3 分钟内有效）：\n"
+                    "说明：网易大神扫码仅用于查询【侠境 / 试剑 PVE 战报】，与小程序绑定相互独立、不会互踢。"
+                ),
+                image_path=session.qr_image_path,
+            )
+            onebot_client.log("INFO", f"[大神扫码] 已向私聊 QQ {user_id} 发送登录二维码")
+
+            async def _on_scanned() -> None:
+                await onebot_client.send_private(
+                    reply_private_uid,
+                    text="已检测到扫码！请在手机【网易大神 App】上点击【确认登录】...",
+                )
+
+            async def _poll_task() -> None:
+                try:
+                    ds_b = await dashen_api.poll_qr_and_bind(session, timeout_sec=180.0, on_scanned=_on_scanned)
+                    onebot_client.log("INFO", f"[大神扫码] QQ {user_id} 绑定成功：{ds_b.role_name} ({ds_b.role_id})")
+                    await onebot_client.send_private(
+                        reply_private_uid,
+                        text=(
+                            f"网易大神扫码绑定成功！\n"
+                            f"角色：{ds_b.role_name}（ID：{ds_b.role_id}）\n"
+                            f"大神昵称：{ds_b.ds_nick or '已绑定'}\n"
+                            f"现在可以在群里或私聊发送 {prefix}侠境、{prefix}试剑、{prefix}战报 查看全队 DPS 与技能明细啦！\n"
+                            f"（注：如需查面板/装备/毕业率/体力/探索/止戈，仍需单独通过 {prefix}绑定 绑定小程序）"
+                        ),
+                    )
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:
+                    onebot_client.log("WARN", f"[大神扫码] QQ {user_id} 扫码未完成: {exc}")
+                    await onebot_client.send_private(reply_private_uid, text=f"网易大神扫码绑定未完成：{exc}")
+
+            task = asyncio.create_task(_poll_task(), name=f"ds-qr-bind-{user_id}")
+            dashen_api.register_qr_task(user_id, task)
+        except Exception as exc:
+            onebot_client.log("ERROR", f"[大神扫码] 生成二维码失败: {exc}")
+            await reply(f"生成网易大神登录二维码失败：{exc}")
+        return
+
+    if cmd in ("大神解绑", "解绑大神", "dsunbind"):
+        if db.delete_dashen_binding(user_id):
+            onebot_client.log("INFO", f"[大神解绑] QQ {user_id} 已解除网易大神绑定")
+            await reply("已解除你的网易大神扫码绑定并清除本地会话与战报缓存（不影响小程序绑定）。")
+        else:
+            await reply("你尚未通过网易大神扫码绑定角色。")
+        return
+
+    if cmd in ("侠境", "百业侠境", "试剑", "战报", "pve", "xiajing", "shijian"):
+        other_ats_ds = [q for q in at_list if q != bot_qq]
+        ds_target_qq = other_ats_ds[0] if other_ats_ds else user_id
+        ds_binding = db.get_dashen_binding(ds_target_qq)
+        if ds_binding is None:
+            if ds_target_qq != user_id:
+                await reply("对方还没有通过网易大神扫码绑定哦。")
+            else:
+                await reply(
+                    f"侠境/试剑 PVE 战报需通过网易大神扫码授权。\n"
+                    f"请私聊我发送：{prefix}扫码绑定（手机网易大神 App 扫一扫即可，与小程序绑定相互独立）"
+                )
+            return
+
+        try:
+            force = "刷新" in arg
+            want_list = any(k in arg for k in ("列表", "记录", "目录", "list"))
+            num_m = re.search(r"\b(\d{1,2})\b", arg)
+            pick_idx = max(1, int(num_m.group(1))) if num_m else 1
+
+            list_data, _, ts_l = await dashen_api.get_pve_battle_list(ds_binding, force_refresh=force)
+            all_records = list_data.get("records") or []
+            if cmd in ("侠境", "百业侠境", "xiajing"):
+                if cmd == "百业侠境":
+                    filtered = [r for r in all_records if str(r.get("wanfa") or "") == "百业侠境"]
+                    filter_label = "百业侠境"
+                else:
+                    filtered = [r for r in all_records if "侠境" in str(r.get("wanfa") or "")]
+                    filter_label = "侠境"
+            elif cmd in ("试剑", "shijian"):
+                filtered = [r for r in all_records if str(r.get("wanfa") or "") == "试剑"]
+                filter_label = "试剑"
+            else:
+                filtered = list(all_records)
+                filter_label = "战报"
+
+            if not filtered:
+                await reply(f"近期暂无【{filter_label}】通关记录（可发送 {prefix}战报 列表 查看全部 PVE 记录）。")
+                return
+
+            if want_list:
+                img_path = await render_pve_list_card(
+                    ds_binding.role_name or "无名游侠",
+                    ds_binding.role_avatar,
+                    filtered,
+                    list_data,
+                    ds_binding.qq_id,
+                    ts_l,
+                    filter_label=filter_label,
+                    force=force,
+                )
+                await reply(image_path=img_path)
+                return
+
+            if pick_idx > len(filtered):
+                await reply(f"近期仅有 {len(filtered)} 场【{filter_label}】记录，请输入 1~{len(filtered)} 之间的编号。")
+                return
+
+            chosen = filtered[pick_idx - 1]
+            bid = str(chosen.get("fbBattleId") or "")
+            if not bid:
+                await reply("该场记录缺少战报 ID，暂时无法查看明细。")
+                return
+
+            detail_data, _, ts_d = await dashen_api.get_pve_battle_detail(ds_binding, bid, force_refresh=force)
+            liupai_map, kongfu_map = await dashen_api.get_ds_dicts()
+            img_path = await render_pve_battle_card(
+                chosen,
+                detail_data,
+                filtered,
+                list_data,
+                ds_binding.role_id,
+                ds_binding.qq_id,
+                max(ts_l, ts_d),
+                liupai_map=liupai_map,
+                kongfu_map=kongfu_map,
+                filter_label=filter_label,
+                force=force,
+            )
+            await reply(image_path=img_path)
+        except DashenAuthExpiredError as exc:
+            await reply(str(exc))
+        except DashenApiError as exc:
+            await reply(f"查询战报失败：{exc}")
+        except Exception as exc:
+            onebot_client.log("ERROR", f"渲染 PVE 战报失败: {exc}")
+            await reply(f"生成 PVE 战报图出错：{exc}")
         return
 
     # 4. 提醒开关指令

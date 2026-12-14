@@ -19,6 +19,8 @@ from app.config import (
     config_store,
     ensure_dirs,
 )
+from app.dashen_api import dashen_api
+from app.dashen_renderer import render_pve_battle_card, render_pve_list_card
 from app.db import db
 from app.game_configs import game_configs
 from app.graduation_renderer import render_graduation_card
@@ -121,6 +123,7 @@ async def api_status() -> dict[str, Any]:
         "reminder_last_run": reminder_scheduler.last_run_at,
         "game_configs": game_configs.get_summary(),
         "binding_count": len(db.list_bindings()),
+        "dashen_binding_count": len(db.list_dashen_bindings()),
         "config": cfg.model_dump(),
     }
 
@@ -292,6 +295,81 @@ async def api_preview_binding(
             "image_url": f"/renders/{out.name}",
             "from_cache": from_cache,
         }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/dashen/bindings")
+async def api_list_dashen_bindings() -> dict[str, Any]:
+    items = [b.to_public_dict() for b in db.list_dashen_bindings()]
+    return {"items": items}
+
+
+@app.delete("/api/dashen/bindings/{qq_id}")
+async def api_delete_dashen_binding(qq_id: int) -> dict[str, Any]:
+    if not db.delete_dashen_binding(qq_id):
+        raise HTTPException(status_code=404, detail="未找到该 QQ 的网易大神绑定记录")
+    onebot_client.log("INFO", f"[后台解绑] 已移除 QQ {qq_id} 的网易大神绑定记录")
+    return {"ok": True}
+
+
+@app.post("/api/dashen/bindings/{qq_id}/preview/{kind}")
+async def api_preview_dashen_binding(
+    qq_id: int,
+    kind: Literal["xiajing", "shijian", "latest", "list"],
+    force: bool = False,
+) -> dict[str, Any]:
+    b = db.get_dashen_binding(qq_id)
+    if b is None:
+        raise HTTPException(status_code=404, detail="未找到该 QQ 的网易大神绑定记录")
+    try:
+        list_data, from_cache, ts_l = await dashen_api.get_pve_battle_list(b, force_refresh=force)
+        all_records = list_data.get("records") or []
+        if kind == "list":
+            out = await render_pve_list_card(
+                b.role_name or "无名游侠",
+                b.role_avatar,
+                all_records,
+                list_data,
+                qq_id,
+                ts_l,
+                filter_label="战报",
+                force=force,
+            )
+            return {"ok": True, "image_url": f"/renders/{out.name}", "from_cache": from_cache}
+
+        if kind == "xiajing":
+            filtered = [r for r in all_records if "侠境" in str(r.get("wanfa") or "")]
+            filter_label = "侠境"
+        elif kind == "shijian":
+            filtered = [r for r in all_records if str(r.get("wanfa") or "") == "试剑"]
+            filter_label = "试剑"
+        else:
+            filtered = list(all_records)
+            filter_label = "战报"
+
+        if not filtered:
+            raise HTTPException(status_code=400, detail=f"该角色近期暂无【{filter_label}】通关记录")
+
+        chosen = filtered[0]
+        detail_data, _, ts_d = await dashen_api.get_pve_battle_detail(b, str(chosen["fbBattleId"]), force_refresh=force)
+        liupai_map, kongfu_map = await dashen_api.get_ds_dicts()
+        out = await render_pve_battle_card(
+            chosen,
+            detail_data,
+            filtered,
+            list_data,
+            b.role_id,
+            qq_id,
+            max(ts_l, ts_d),
+            liupai_map=liupai_map,
+            kongfu_map=kongfu_map,
+            filter_label=filter_label,
+            force=force,
+        )
+        return {"ok": True, "image_url": f"/renders/{out.name}", "from_cache": from_cache}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

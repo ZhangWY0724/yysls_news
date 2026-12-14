@@ -41,6 +41,33 @@ class UserBinding:
         return d
 
 
+@dataclass
+class DashenBinding:
+    """网易大神独立扫码绑定记录（仅用于 PVE 侠境/试剑战报，与小程序绑定严格隔离）"""
+
+    qq_id: int
+    uid: str
+    ds_nick: str = ""
+    role_id: str = ""
+    role_name: str = ""
+    role_avatar: str = ""
+    server_id: str = ""
+    device_id: str = ""
+    cookies_json: str = "[]"
+    report_token: str = ""
+    report_dts: str = ""
+    report_token_at: float = 0.0
+    bound_at: str = ""
+    updated_at: str = ""
+
+    def to_public_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d.pop("cookies_json", None)
+        tok = d.pop("report_token", "")
+        d["report_token_masked"] = (tok[:8] + "..." + tok[-4:]) if len(tok) > 14 else ("***" if tok else "")
+        return d
+
+
 class Database:
     """线程安全 SQLite 存储：用户一 QQ 一号绑定、提醒状态机、30 分钟接口缓存"""
 
@@ -87,6 +114,23 @@ class Database:
                     payload_json TEXT NOT NULL,
                     fetched_at REAL NOT NULL,
                     PRIMARY KEY (qq_id, endpoint)
+                );
+
+                CREATE TABLE IF NOT EXISTS dashen_bindings (
+                    qq_id INTEGER PRIMARY KEY,
+                    uid TEXT NOT NULL,
+                    ds_nick TEXT DEFAULT '',
+                    role_id TEXT DEFAULT '',
+                    role_name TEXT DEFAULT '',
+                    role_avatar TEXT DEFAULT '',
+                    server_id TEXT DEFAULT '',
+                    device_id TEXT DEFAULT '',
+                    cookies_json TEXT NOT NULL DEFAULT '[]',
+                    report_token TEXT DEFAULT '',
+                    report_dts TEXT DEFAULT '',
+                    report_token_at REAL DEFAULT 0.0,
+                    bound_at TEXT DEFAULT '',
+                    updated_at TEXT DEFAULT ''
                 );
                 """
             )
@@ -198,8 +242,109 @@ class Database:
     def delete_binding(self, qq_id: int) -> bool:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM bindings WHERE qq_id = ?", (qq_id,))
-            conn.execute("DELETE FROM role_cache WHERE qq_id = ?", (qq_id,))
+            # 仅清理小程序侧缓存，不影响独立的网易大神 ds_* 缓存
+            conn.execute("DELETE FROM role_cache WHERE qq_id = ? AND endpoint NOT LIKE 'ds_%'", (qq_id,))
             return cur.rowcount > 0
+
+    # ==================== 网易大神独立绑定存储 ====================
+
+    @staticmethod
+    def _row_to_dashen_binding(row: sqlite3.Row) -> DashenBinding:
+        return DashenBinding(
+            qq_id=int(row["qq_id"]),
+            uid=str(row["uid"] or ""),
+            ds_nick=str(row["ds_nick"] or ""),
+            role_id=str(row["role_id"] or ""),
+            role_name=str(row["role_name"] or ""),
+            role_avatar=str(row["role_avatar"] or ""),
+            server_id=str(row["server_id"] or ""),
+            device_id=str(row["device_id"] or ""),
+            cookies_json=str(row["cookies_json"] or "[]"),
+            report_token=str(row["report_token"] or ""),
+            report_dts=str(row["report_dts"] or ""),
+            report_token_at=float(row["report_token_at"] or 0.0),
+            bound_at=str(row["bound_at"] or ""),
+            updated_at=str(row["updated_at"] or ""),
+        )
+
+    def get_dashen_binding(self, qq_id: int) -> DashenBinding | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM dashen_bindings WHERE qq_id = ?", (qq_id,)).fetchone()
+            return self._row_to_dashen_binding(row) if row else None
+
+    def list_dashen_bindings(self) -> list[DashenBinding]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM dashen_bindings ORDER BY updated_at DESC").fetchall()
+            return [self._row_to_dashen_binding(r) for r in rows]
+
+    def upsert_dashen_binding(self, b: DashenBinding) -> DashenBinding:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        existing = self.get_dashen_binding(b.qq_id)
+        if not b.bound_at:
+            b.bound_at = existing.bound_at if existing and existing.bound_at else now
+        b.updated_at = now
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO dashen_bindings (
+                    qq_id, uid, ds_nick, role_id, role_name, role_avatar, server_id,
+                    device_id, cookies_json, report_token, report_dts, report_token_at,
+                    bound_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(qq_id) DO UPDATE SET
+                    uid=excluded.uid,
+                    ds_nick=excluded.ds_nick,
+                    role_id=excluded.role_id,
+                    role_name=excluded.role_name,
+                    role_avatar=excluded.role_avatar,
+                    server_id=excluded.server_id,
+                    device_id=excluded.device_id,
+                    cookies_json=excluded.cookies_json,
+                    report_token=excluded.report_token,
+                    report_dts=excluded.report_dts,
+                    report_token_at=excluded.report_token_at,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    b.qq_id,
+                    b.uid,
+                    b.ds_nick,
+                    b.role_id,
+                    b.role_name,
+                    b.role_avatar,
+                    b.server_id,
+                    b.device_id,
+                    b.cookies_json,
+                    b.report_token,
+                    b.report_dts,
+                    b.report_token_at,
+                    b.bound_at,
+                    b.updated_at,
+                ),
+            )
+        return b
+
+    def update_dashen_binding_fields(self, qq_id: int, **kwargs: Any) -> DashenBinding | None:
+        b = self.get_dashen_binding(qq_id)
+        if b is None:
+            return None
+        for k, v in kwargs.items():
+            if hasattr(b, k) and v is not None:
+                setattr(b, k, v)
+        return self.upsert_dashen_binding(b)
+
+    def delete_dashen_binding(self, qq_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM dashen_bindings WHERE qq_id = ?", (qq_id,))
+            conn.execute("DELETE FROM role_cache WHERE qq_id = ? AND endpoint LIKE 'ds_%'", (qq_id,))
+            return cur.rowcount > 0
+
+    def clear_dashen_cache(self, qq_id: int | None = None) -> None:
+        with self._lock, self._connect() as conn:
+            if qq_id is None:
+                conn.execute("DELETE FROM role_cache WHERE endpoint LIKE 'ds_%'")
+            else:
+                conn.execute("DELETE FROM role_cache WHERE qq_id = ? AND endpoint LIKE 'ds_%'", (qq_id,))
 
     def get_cache(self, qq_id: int, endpoint: str, ttl_seconds: int) -> tuple[dict[str, Any] | None, float]:
         """返回 (cached_data, fetched_at_ts)，未命中或过期返回 (None, 0.0)"""
