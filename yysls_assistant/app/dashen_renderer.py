@@ -232,10 +232,12 @@ async def render_pve_battle_card(
     liupai_map: dict[str, Any],
     kongfu_map: dict[str, Any],
     filter_label: str = "侠境",
+    cmd_hint: str | None = None,
     force: bool = False,
 ) -> Path:
     """绘制 2x 超清《燕云十六声》单场侠境/试剑全队战报长图（单/双/多首领自适应整场合图）"""
     ensure_dirs()
+    cmd_name = (cmd_hint or filter_label).strip()
     bid = str(battle_record.get("fbBattleId") or "latest")
     bid_hash = hashlib.md5(bid.encode("utf-8")).hexdigest()[:12]
     recent_sig = ",".join(str(r.get("fbBattleId") or "") for r in recent_records[:6])
@@ -244,7 +246,7 @@ async def render_pve_battle_card(
     out_path = RENDERS_DIR / f"pve_{qq_id}_{filter_label}_{bid_hash}.png"
     # 基于内容指纹生成缓存键：即使列表接口 30 分钟后重新拉取，只要近期场次与计数未变，绝不重复生图
     cache_key = (
-        f"{RENDER_CACHE_VER}|pve_v2|{qq_id}|{target_role_id}|{filter_label}|{bid_hash}|"
+        f"{RENDER_CACHE_VER}|pve_v2|{qq_id}|{target_role_id}|{filter_label}|{cmd_name}|{bid_hash}|"
         f"{recent_sig}|{xj_cnt_sig}|{club_xj_sig}"
     )
     if not force:
@@ -733,7 +735,9 @@ async def render_pve_battle_card(
         rx1, ry1, rx2, ry2 = PAD, y, CARD_W - PAD, y + recent_h
         draw.rounded_rectangle([(rx1, ry1), (rx2, ry2)], radius=14, fill=(*BG_CARD, 255), outline=(*BORDER_LIGHT, 255), width=1)
         draw.rounded_rectangle([(rx1 + 16, ry1 + 14), (rx1 + 20, ry1 + 30)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
-        draw.text((rx1 + 28, _text_vcenter_y(f"近期{filter_label}记录速查（发 /{filter_label} 编号 切换查看）", fonts.get(14, bold=True), ry1 + 22)), f"近期{filter_label}记录速查（发 /{filter_label} 编号 切换查看）", font=fonts.get(14, bold=True), fill=TEXT_DARK)
+        recent_title = f"近期{filter_label}记录速查（发 /{cmd_name} 编号 切换查看）"
+        rtf = fonts.get(14, bold=True)
+        draw.text((rx1 + 28, _text_vcenter_y(recent_title, rtf, ry1 + 22)), recent_title, font=rtf, fill=TEXT_DARK)
 
         col_w = (INNER_W - 32 - 12) / 2.0
         cur_bid = str(battle_record.get("fbBattleId") or "")
@@ -786,16 +790,18 @@ async def render_pve_list_card(
     fetched_at: float,
     *,
     filter_label: str = "战报",
+    cmd_hint: str | None = None,
     force: bool = False,
 ) -> Path:
     """绘制 2x 超清《燕云十六声》侠境/试剑通关记录总览列表长图"""
     ensure_dirs()
+    cmd_name = (cmd_hint or filter_label).strip()
     show_recs = records[:20]
     sig = ",".join(str(r.get("fbBattleId") or "") for r in show_recs)
     xj_cnt_sig = int(list_meta.get("xiajingPassCount") or 0)
     club_xj_sig = int(list_meta.get("clubXiajingPassCount") or 0)
     out_path = RENDERS_DIR / f"pve_list_{qq_id}_{filter_label}.png"
-    cache_key = f"{RENDER_CACHE_VER}|pve_list_v1|{qq_id}|{role_name}|{filter_label}|{sig}|{xj_cnt_sig}|{club_xj_sig}"
+    cache_key = f"{RENDER_CACHE_VER}|pve_list_v1|{qq_id}|{role_name}|{filter_label}|{cmd_name}|{sig}|{xj_cnt_sig}|{club_xj_sig}"
     if not force:
         cached = _render_cache.get(out_path, cache_key)
         if cached is not None:
@@ -826,7 +832,7 @@ async def render_pve_list_card(
     title = f"{role_name} · {filter_label}通关记录"
     draw.text((hx1 + 88, _text_vcenter_y(title, tf, hy1 + 32)), title, font=tf, fill=TEXT_WHITE)
     sf = fonts.get(12, bold=False)
-    sub = f"共 {len(show_recs)} 场记录  ·  发送 /{filter_label} 编号（如 /{filter_label} 1）查看单场全队与技能明细"
+    sub = f"共 {len(show_recs)} 场记录  ·  发送 /{cmd_name} 编号（如 /{cmd_name} 1）查看单场全队与技能明细"
     draw.text((hx1 + 88, _text_vcenter_y(sub, sf, hy1 + 58)), sub, font=sf, fill=(184, 188, 196))
 
     xj_cnt = int(list_meta.get("xiajingPassCount") or 0)

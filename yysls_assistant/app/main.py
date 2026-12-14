@@ -333,7 +333,8 @@ async def api_preview_dashen_binding(
                 list_data,
                 qq_id,
                 ts_l,
-                filter_label="战报",
+                filter_label="PVE副本",
+                cmd_hint="pve",
                 force=force,
             )
             return {"ok": True, "image_url": f"/renders/{out.name}", "from_cache": from_cache}
@@ -341,12 +342,15 @@ async def api_preview_dashen_binding(
         if kind == "xiajing":
             filtered = [r for r in all_records if "侠境" in str(r.get("wanfa") or "")]
             filter_label = "侠境"
+            cmd_hint = "侠境"
         elif kind == "shijian":
             filtered = [r for r in all_records if str(r.get("wanfa") or "") == "试剑"]
             filter_label = "试剑"
+            cmd_hint = "试剑"
         else:
             filtered = list(all_records)
-            filter_label = "战报"
+            filter_label = "PVE副本"
+            cmd_hint = "pve"
 
         if not filtered:
             raise HTTPException(status_code=400, detail=f"该角色近期暂无【{filter_label}】通关记录")
@@ -365,6 +369,7 @@ async def api_preview_dashen_binding(
             liupai_map=liupai_map,
             kongfu_map=kongfu_map,
             filter_label=filter_label,
+            cmd_hint=cmd_hint,
             force=force,
         )
         return {"ok": True, "image_url": f"/renders/{out.name}", "from_cache": from_cache}

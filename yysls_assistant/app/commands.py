@@ -125,7 +125,7 @@ def build_help_text(prefix: str) -> str:
         f"• {prefix}探索 [@群友]  生成八大区域探索度与四项采集明细长图\n"
         f"• {prefix}止戈 / {prefix}pvp / {prefix}论剑 / {prefix}争锋 / {prefix}群策 / {prefix}演武 / {prefix}天下争鸣 [10|30|7天|赛季] [@群友]  生成止戈汇总或单模式深度战绩长图\n"
         f"• {prefix}扫码绑定 / {prefix}大神绑定  仅限私聊，网易大神扫码绑定（专用于侠境/试剑 PVE 战报）\n"
-        f"• {prefix}侠境 / {prefix}试剑 / {prefix}战报 [编号|列表|刷新] [@群友]  生成单场双Boss整场战报、技能明细与全队数据图\n"
+        f"• {prefix}pve / {prefix}副本 / {prefix}战报 / {prefix}侠境 / {prefix}试剑 [编号|列表|刷新] [@群友]  查副本战报（{prefix}pve默认混排不区分侠境/试剑）\n"
         f"• {prefix}大神解绑  解除网易大神扫码绑定（不影响小程序绑定）\n"
         f"• {prefix}刷新  跳过 30 分钟缓存，立即拉取最新数据\n"
         f"• {prefix}开启提醒 [私聊|群聊] / {prefix}关闭提醒  心力/体力快满自动提醒\n"
@@ -397,7 +397,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
             await reply("你尚未通过网易大神扫码绑定角色。")
         return
 
-    if cmd in ("侠境", "百业侠境", "试剑", "战报", "pve", "xiajing", "shijian"):
+    if cmd in ("pve", "副本", "侠境", "百业侠境", "试剑", "战报", "xiajing", "shijian"):
         other_ats_ds = [q for q in at_list if q != bot_qq]
         ds_target_qq = other_ats_ds[0] if other_ats_ds else user_id
         ds_binding = db.get_dashen_binding(ds_target_qq)
@@ -423,18 +423,23 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
                 if cmd == "百业侠境":
                     filtered = [r for r in all_records if str(r.get("wanfa") or "") == "百业侠境"]
                     filter_label = "百业侠境"
+                    cmd_hint = "百业侠境"
                 else:
                     filtered = [r for r in all_records if "侠境" in str(r.get("wanfa") or "")]
                     filter_label = "侠境"
+                    cmd_hint = "侠境"
             elif cmd in ("试剑", "shijian"):
                 filtered = [r for r in all_records if str(r.get("wanfa") or "") == "试剑"]
                 filter_label = "试剑"
+                cmd_hint = "试剑"
             else:
+                # /pve /副本 /战报 默认查询全部副本记录，不区分侠境与试剑
                 filtered = list(all_records)
-                filter_label = "战报"
+                filter_label = "PVE副本"
+                cmd_hint = "pve"
 
             if not filtered:
-                await reply(f"近期暂无【{filter_label}】通关记录（可发送 {prefix}战报 列表 查看全部 PVE 记录）。")
+                await reply(f"近期暂无【{filter_label}】通关记录（可发送 {prefix}pve 列表 查看全部 PVE 记录）。")
                 return
 
             if want_list:
@@ -446,6 +451,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
                     ds_binding.qq_id,
                     ts_l,
                     filter_label=filter_label,
+                    cmd_hint=cmd_hint,
                     force=force,
                 )
                 await reply(image_path=img_path)
@@ -474,6 +480,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
                 liupai_map=liupai_map,
                 kongfu_map=kongfu_map,
                 filter_label=filter_label,
+                cmd_hint=cmd_hint,
                 force=force,
             )
             await reply(image_path=img_path)
