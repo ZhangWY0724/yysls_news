@@ -136,20 +136,16 @@ def build_help_text(prefix: str) -> str:
 
 def build_bind_tutorial_text(prefix: str, download_hint: str = "") -> str:
     dl_line = (
-        f"1. 下载工具：{download_hint.strip()}\n"
+        f"1. 使用电脑端并确保已安装登录微信客户端，下载工具：{download_hint.strip()}\n"
         if download_hint.strip()
-        else "1. 下载工具：请到群文件（或找管理员）下载 YYSLSTokenHelper.exe（Windows 电脑版）。\n"
+        else "1. 使用电脑端并确保已安装登录微信客户端，到群文件（或找管理员）下载 YYSLSTokenHelper.exe。\n"
     )
     return (
-        "【燕云十六声小助手 · 角色绑定极简教程】\n"
+        "【燕云十六声小助手 · 绑定教程】\n"
         f"{dl_line}"
-        "2. 步骤 1（仅首次）：双击运行 YYSLSTokenHelper.exe，点「步骤 1：安装证书」，弹窗点「是」。\n"
-        "3. 步骤 2：点「步骤 2：开始获取」，然后去电脑版微信打开《燕云十六声》小程序（已打开请关闭重进）。\n"
-        "4. 步骤 3（全自动）：捕获成功后，工具会自动复制完整的「/绑定 ...」指令并自动恢复正常网络。\n"
-        "5. 私聊绑定：切勿在群里发送！直接【私聊机器人】按 Ctrl+V 粘贴发送即可（无需手打前缀）。\n"
-        "6. 完成使用：收到绑定成功提示后，即可在群里或私聊发 "
-        f"{prefix}面板、{prefix}装备、{prefix}毕业率、{prefix}体力 等指令！\n"
-        "安全说明：工具仅在本地运行且只解析燕云小程序接口，不拦截聊天或其他网站；用完可点底部「用完卸载证书」清理。"
+        "2. 打开 exe 按界面提示操作，会自动获取并复制绑定指令。\n"
+        "3. 直接【私聊机器人】粘贴发送即可（切勿发到群里）。\n"
+        f"• 另：查侠境/试剑 PVE 战报无需电脑，直接私聊发送 {prefix}扫码绑定 即可。"
     )
 
 
