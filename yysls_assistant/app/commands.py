@@ -125,7 +125,8 @@ def build_help_text(prefix: str) -> str:
         f"• {prefix}探索 [@群友]  生成八大区域探索度与四项采集明细长图\n"
         f"• {prefix}止戈 / {prefix}pvp / {prefix}论剑 / {prefix}争锋 / {prefix}群策 / {prefix}演武 / {prefix}天下争鸣 [10|30|7天|赛季] [@群友]  生成止戈汇总或单模式深度战绩长图\n"
         f"• {prefix}扫码绑定 / {prefix}大神绑定  仅限私聊，网易大神扫码绑定（专用于侠境/试剑 PVE 战报）\n"
-        f"• {prefix}pve / {prefix}副本 / {prefix}战报 / {prefix}侠境 / {prefix}试剑 [编号|列表|刷新] [@群友]  查副本战报（{prefix}pve默认混排不区分侠境/试剑）\n"
+        f"• {prefix}pve / {prefix}副本 [编号|刷新] [@群友]  默认查近期全部副本记录列表（不区分侠境/试剑），加编号查单场战报\n"
+        f"• {prefix}侠境 / {prefix}试剑 / {prefix}战报 [编号|列表|刷新] [@群友]  默认查最新单场双Boss整场战报、技能明细与全队数据\n"
         f"• {prefix}大神解绑  解除网易大神扫码绑定（不影响小程序绑定）\n"
         f"• {prefix}刷新  跳过 30 分钟缓存，立即拉取最新数据\n"
         f"• {prefix}开启提醒 [私聊|群聊] / {prefix}关闭提醒  心力/体力快满自动提醒\n"
@@ -413,9 +414,13 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
 
         try:
             force = "刷新" in arg
-            want_list = any(k in arg for k in ("列表", "记录", "目录", "list"))
             num_m = re.search(r"\b(\d{1,2})\b", arg)
+            has_num = num_m is not None
             pick_idx = max(1, int(num_m.group(1))) if num_m else 1
+            # /pve 与 /副本 未指定编号时默认直接输出近期全部副本记录列表；指定编号（如 /pve 1）则查单场明细
+            want_list = any(k in arg for k in ("列表", "记录", "目录", "list")) or (
+                cmd in ("pve", "副本") and not has_num
+            )
 
             list_data, _, ts_l = await dashen_api.get_pve_battle_list(ds_binding, force_refresh=force)
             all_records = list_data.get("records") or []
