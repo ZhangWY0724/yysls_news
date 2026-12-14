@@ -69,22 +69,22 @@ def resolve_zhige_mode(cmd: str, arg: str) -> tuple[int, str]:
             return mid, ZHIGE_MODES[mid]
     return 1001, ZHIGE_MODES[1001]
 
-# 燕云论剑大段位对照（实测 grade=8, smallGrade=1 对应 2152 分；score>=3000 进入无我）
+# 燕云十六声止戈通用段位官方表（论剑/争锋/群策/演武/天下争鸣共用，9 大段各分 3 小段 + 无我）
 GRADE_NAMES: dict[int, str] = {
     0: "未定级",
-    1: "无名",
-    2: "初试",
-    3: "略懂",
-    4: "登堂",
-    5: "炉火",
-    6: "出神",
-    7: "宗师",
-    8: "绝世",
-    9: "化境",
+    1: "出鞘",
+    2: "仗剑",
+    3: "游刃",
+    4: "开山",
+    5: "断水",
+    6: "斩风",
+    7: "流云",
+    8: "藏锋",
+    9: "飞花",
     10: "无我",
     11: "无我",
 }
-SMALL_GRADE_NAMES: dict[int, str] = {1: "一阶", 2: "二阶", 3: "三阶", 4: "四阶", 5: "五阶"}
+SMALL_GRADE_NAMES: dict[int, str] = {1: "一段", 2: "二段", 3: "三段"}
 
 
 def resolve_zhige_dimension(raw: str) -> tuple[str, str]:
@@ -482,7 +482,7 @@ async def render_zhige_card(
     dim_key, dim_label = resolve_zhige_dimension(dimension)
     season_id = int((season_info or {}).get("seasonId") or 0)
     out_path = RENDERS_DIR / f"zhige_{qq_id}_{game_mode}_{dim_key}.png"
-    cache_key = f"{RENDER_CACHE_VER}|zhige_v4|{qq_id}|{season_id}|{game_mode}|{dim_key}|{fetched_at:.3f}" if fetched_at > 0 else ""
+    cache_key = f"{RENDER_CACHE_VER}|zhige_v5|{qq_id}|{season_id}|{game_mode}|{dim_key}|{fetched_at:.3f}" if fetched_at > 0 else ""
     if not force:
         cached = _render_cache.get(out_path, cache_key)
         if cached is not None:
@@ -970,7 +970,7 @@ async def render_zhige_summary_card(
     ensure_dirs()
     season_id = int((season_info or {}).get("seasonId") or 0)
     out_path = RENDERS_DIR / f"zhige_summary_{qq_id}.png"
-    cache_key = f"{RENDER_CACHE_VER}|zhige_summary_v1|{qq_id}|{season_id}|{fetched_at:.3f}" if fetched_at > 0 else ""
+    cache_key = f"{RENDER_CACHE_VER}|zhige_summary_v2|{qq_id}|{season_id}|{fetched_at:.3f}" if fetched_at > 0 else ""
     if not force:
         cached = _render_cache.get(out_path, cache_key)
         if cached is not None:
