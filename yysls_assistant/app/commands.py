@@ -23,6 +23,7 @@ from app.renderer import (
     render_role_card,
     render_top_card,
 )
+from app.resource_renderer import render_resource_card
 from app.yysls_api import YyslsApiError, decode_jwt_meta, yysls_api
 from app.zhige_renderer import (
     render_zhige_card,
@@ -119,7 +120,7 @@ def build_help_text(prefix: str) -> str:
         f"• {prefix}面板 [@群友]  生成角色名片、武学、心法、奇术与探索长图\n"
         f"• {prefix}装备 / {prefix}属性 [@群友]  生成战斗属性、8件词条统计与装备明细图\n"
         f"• {prefix}毕业率 / {prefix}毕业 [@群友]  计算流派毕业率、满承音潜力与调律收益诊断（支持全12大流派）\n"
-        f"• {prefix}体力 / {prefix}心力 / {prefix}日常  查心力、体力、不肝及回满预估\n"
+        f"• {prefix}体力 / {prefix}心力 / {prefix}日常 [@群友]  生成体力、心力、不肝圆环图表与回满预估\n"
         f"• {prefix}鹅 / {prefix}鹅力 / {prefix}战力 / {prefix}造诣 [@群友]  生成近 8 天造诣折线图与里程碑长图\n"
         f"• {prefix}top / {prefix}排行 / {prefix}榜单  查看全库武林造诣榜 TOP 10 与我的排名\n"
         f"• {prefix}探索 [@群友]  生成八大区域探索度与四项采集明细长图\n"
@@ -534,6 +535,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
         "面板", "角色", "名片", "备战",
         "装备", "属性", "词条", "战斗属性",
         "毕业率", "毕业", "byl", "graduation",
+        "体力", "心力", "日常", "不肝",
         "鹅", "鹅力", "战力", "造诣", "鹅值", "goose",
         "探索", "探索度", "区域",
         "止戈", "论剑", "争锋", "群策", "演武", "天下争鸣", "争鸣", "pvp", "zhige",
@@ -596,32 +598,47 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
             await reply(f"生成装备属性图出错：{exc}")
         return
 
-    # 8. 体力 / 心力 / 日常资源
+    # 8. 体力 / 心力 / 日常资源图表
     if cmd in ("体力", "心力", "日常", "不肝"):
         try:
             force = "刷新" in arg
             data, from_cache, ts = await yysls_api.get_regional_data(binding, force_refresh=force)
-            m = data.get("merge1Vo") or {}
-            xl_v, xl_m = int(m.get("xinliVal") or 0), int(m.get("xinliMaxVal") or 600)
-            tl_v, tl_m = int(m.get("tiliVal") or 0), int(m.get("tiliMaxVal") or 2500)
-            bg_v = int(m.get("buganVal") or 0)
-
-            xl_est = _estimate_full_time(xl_v, xl_m, cfg.reminder.xinli_minutes_per_point, ts)
-            tl_est = _estimate_tili_full_time(
-                tl_v,
-                tl_m,
-                cfg.reminder.tili_daily_recover,
-                cfg.reminder.tili_reset_hour,
-                ts,
-            )
-            cache_note = "缓存" if from_cache else "最新拉取"
-            await reply(
-                f"【{data.get('roleName')} · 日常资源】\n"
-                f"• 心力：{xl_v} / {xl_m}（{xl_est}）\n"
-                f"• 体力：{tl_v} / {tl_m}（{tl_est}）\n"
-                f"• 不肝(么玉)：{bg_v}\n"
-                f"同步于 {datetime.fromtimestamp(ts).strftime('%H:%M')}（{cache_note}，官方约 1 小时延迟）"
-            )
+            try:
+                img_path = await render_resource_card(
+                    data,
+                    binding.qq_id,
+                    ts,
+                    from_cache=from_cache,
+                    remind_enabled=bool(binding.remind_enabled),
+                    notify_mode=str(binding.notify_mode or "private"),
+                    reminder_cfg=cfg.reminder,
+                    force=force,
+                )
+                await reply(image_path=img_path)
+            except Exception as render_exc:
+                onebot_client.log("ERROR", f"渲染体力心力图失败，回退文本输出: {render_exc}")
+                m = data.get("merge1Vo") or {}
+                xl_v, xl_m = int(m.get("xinliVal") or 0), int(m.get("xinliMaxVal") or 600)
+                tl_v, tl_m = int(m.get("tiliVal") or 0), int(m.get("tiliMaxVal") or 2500)
+                bg_v = int(m.get("buganVal") or 0)
+                xl_est = _estimate_full_time(xl_v, xl_m, cfg.reminder.xinli_minutes_per_point, ts)
+                tl_est = _estimate_tili_full_time(
+                    tl_v,
+                    tl_m,
+                    cfg.reminder.tili_daily_recover,
+                    cfg.reminder.tili_reset_hour,
+                    ts,
+                )
+                cache_note = "缓存" if from_cache else "最新拉取"
+                await reply(
+                    f"【{data.get('roleName')} · 日常资源】\n"
+                    f"• 心力：{xl_v} / {xl_m}（{xl_est}）\n"
+                    f"• 体力：{tl_v} / {tl_m}（{tl_est}）\n"
+                    f"• 不肝(么玉)：{bg_v}\n"
+                    f"同步于 {datetime.fromtimestamp(ts).strftime('%H:%M')}（{cache_note}，官方约 1 小时延迟）"
+                )
+        except YyslsApiError as exc:
+            await reply(f"查询失败：{exc}")
         except Exception as exc:
             await reply(f"查询失败：{exc}")
         return
