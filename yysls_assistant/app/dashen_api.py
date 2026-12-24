@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+from urllib.parse import unquote
 
 import httpx
 from PIL import Image, ImageDraw
@@ -27,8 +28,13 @@ DS_HOME = "https://ds.163.com"
 ACT_ORIGIN = "https://act.ds.163.com"
 INF_BASE = "https://inf.ds.163.com"
 DATAMS_BASE = "https://datamsapi.ds.163.com"
+SOP_ORIGIN = "https://game.16163.com"
+SOP_TOKEN_INDEX_URL = f"{SOP_ORIGIN}/api/opd/sop/sopH5Tool/tokenIndex"
+SOP_API_BASE = "https://turing.gameyw.netease.com/sop-api/api/out/context"
+RECHARGE_SOP_ID = "682c299b7c8cf6078651b730"
 APP_KEY = "h72"
 REPORT_TOKEN_TTL_SEC = 20 * 3600  # 官方 24h，本地提前至 20h 自动刷新
+GMSDK_TOKEN_TTL_SEC = 90 * 60     # 官方 JWT 2h，本地提前至 90 分钟自动刷新
 
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -179,6 +185,12 @@ class DashenApiClient:
         self._dict_loaded_at: float = 0.0
         self._active_qr_tasks: dict[int, asyncio.Task[None]] = {}
         self._user_locks: dict[int, asyncio.Lock] = {}
+        # 按 QQ 内存缓存 gmSdkToken：qq_id -> (token, fetched_at, role_id)
+        self._gmsdk_token_cache: dict[int, tuple[str, float, str]] = {}
+
+    def clear_gmsdk_token_cache(self, qq_id: int) -> None:
+        """清除指定 QQ 缓存的 gmSdkToken（解绑或重新扫码绑定时调用）"""
+        self._gmsdk_token_cache.pop(qq_id, None)
 
     def _get_lock(self, qq_id: int) -> asyncio.Lock:
         lock = self._user_locks.get(qq_id)
@@ -392,6 +404,7 @@ class DashenApiClient:
                 )
                 db.upsert_dashen_binding(binding)
                 db.clear_dashen_cache(session.qq_id)
+                self.clear_gmsdk_token_cache(session.qq_id)
                 return db.get_dashen_binding(session.qq_id) or binding
         finally:
             try:
@@ -650,6 +663,199 @@ class DashenApiClient:
 
         self._dict_loaded_at = now
         return self._dict_cache.get("liupai") or {}, self._dict_cache.get("kongfu") or {}
+
+    # ==================== 4. 累计充值金额查询（Web gmSdkToken + SOP 异步链路） ====================
+
+    async def _ensure_gmsdk_token(
+        self,
+        binding: DashenBinding,
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[DashenBinding, str]:
+        """复用现有大神 Web 登录态换取 gmSdkToken（内存缓存 90 分钟，会话过期自动无感续期）"""
+        now = time.time()
+        cached = self._gmsdk_token_cache.get(binding.qq_id)
+        if (
+            not force_refresh
+            and cached is not None
+            and cached[2] == binding.role_id
+            and (now - cached[1]) < GMSDK_TOKEN_TTL_SEC
+        ):
+            return binding, cached[0]
+
+        async with self._get_lock(binding.qq_id):
+            # 锁内二次检查，避免并发重复换票
+            latest = db.get_dashen_binding(binding.qq_id) or binding
+            now = time.time()
+            cached = self._gmsdk_token_cache.get(latest.qq_id)
+            if (
+                not force_refresh
+                and cached is not None
+                and cached[2] == latest.role_id
+                and (now - cached[1]) < GMSDK_TOKEN_TTL_SEC
+            ):
+                return latest, cached[0]
+
+            cookies = deserialize_cookies(latest.cookies_json)
+            device_id = latest.device_id or uuid.uuid4().hex
+            headers = {"User-Agent": BROWSER_UA}
+            payload = {
+                "roleId": latest.role_id,
+                "server": latest.server_id,
+                "appKey": APP_KEY,
+            }
+
+            async with httpx.AsyncClient(cookies=cookies, timeout=18.0, headers=headers) as client:
+                res = await self._inf_post(client, "/v1/web/role/getGmsdkToken", payload, device_id, latest.uid)
+                cookies_refreshed = False
+                if (
+                    res.get("code") != 200
+                    or not isinstance(res.get("result"), dict)
+                    or not res["result"].get("gmSdkToken")
+                ):
+                    # 第 2 层无感续期：使用 .163.com URS Cookie 重登大神 Web 会话
+                    if _get_cookie_value(client.cookies, "NTES_YD_SESS") or _get_cookie_value(client.cookies, "S_INFO"):
+                        logger.info("QQ %s 换取 gmSdkToken 时大神 Web 会话过期，尝试自动无感续期", latest.qq_id)
+                        await self._web_login_with_client(client, device_id)
+                        cookies_refreshed = True
+                        res = await self._inf_post(client, "/v1/web/role/getGmsdkToken", payload, device_id, latest.uid)
+                    else:
+                        raise DashenAuthExpiredError("网易大神登录态已失效，请私聊发送 /扫码绑定 重新扫码。")
+
+                if (
+                    res.get("code") != 200
+                    or not isinstance(res.get("result"), dict)
+                    or not res["result"].get("gmSdkToken")
+                ):
+                    raise DashenAuthExpiredError("网易大神登录态已过期，请私聊发送 /扫码绑定 重新扫码。")
+
+                gmsdk_token = str(res["result"]["gmSdkToken"])
+                if cookies_refreshed:
+                    latest = (
+                        db.update_dashen_binding_fields(
+                            latest.qq_id,
+                            device_id=device_id,
+                            cookies_json=serialize_cookies(client.cookies),
+                        )
+                        or latest
+                    )
+                self._gmsdk_token_cache[latest.qq_id] = (gmsdk_token, time.time(), latest.role_id)
+                return latest, gmsdk_token
+
+    async def get_recharge_amount(
+        self,
+        binding: DashenBinding,
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[dict[str, Any], bool, float]:
+        """查询当前绑定角色的累计充值金额（默认复用全局缓存 TTL，支持强制刷新）"""
+        ttl = max(60, int(config_store.load().cache_ttl_minutes) * 60)
+        if not force_refresh:
+            cached, ts = db.get_cache(binding.qq_id, "ds_recharge", ttl)
+            if cached is not None:
+                return cached, True, ts
+
+        sop_headers = {
+            "Origin": SOP_ORIGIN,
+            "Referer": f"{SOP_ORIGIN}/",
+        }
+        cur_binding = binding
+        for attempt in range(2):
+            cur_binding, gmsdk_token = await self._ensure_gmsdk_token(cur_binding, force_refresh=(attempt > 0))
+            async with httpx.AsyncClient(timeout=18.0, headers={"User-Agent": BROWSER_UA}) as sop_client:
+                # 步骤 1：用 gmSdkToken 换取 302 Location 中的 sopSession
+                r_idx = await sop_client.get(
+                    SOP_TOKEN_INDEX_URL,
+                    params={
+                        "application": "god-gmsdk",
+                        "profile": "server",
+                        "from": "xiaoyi",
+                        "sopId": RECHARGE_SOP_ID,
+                        "token": gmsdk_token,
+                    },
+                    follow_redirects=False,
+                )
+                loc = r_idx.headers.get("location") or ""
+                m_sess = re.search(r"sopSession=([^&]+)", loc)
+                if not m_sess:
+                    if attempt == 0:
+                        continue
+                    raise DashenApiError(f"累计充值会话初始化失败 (HTTP {r_idx.status_code})")
+                sop_h5_session = unquote(m_sess.group(1))
+
+                # 步骤 2：初始化 SOP 上下文，获得 contextId 与新 sopSession
+                r_init = await sop_client.post(
+                    f"{SOP_API_BASE}/initBySession",
+                    json={"sopSession": sop_h5_session},
+                    headers=sop_headers,
+                )
+                if r_init.status_code != 200:
+                    raise DashenApiError(f"累计充值上下文初始化失败 (HTTP {r_init.status_code})")
+                j_init = r_init.json()
+                init_item = j_init.get("item") if isinstance(j_init.get("item"), dict) else {}
+                ctx_id = str(init_item.get("contextId") or "")
+                sop_tool_session = str(init_item.get("sopSession") or "")
+                if j_init.get("code") != 200 or not ctx_id or not sop_tool_session:
+                    if attempt == 0:
+                        continue
+                    msg = j_init.get("message") or f"code={j_init.get('code')}"
+                    raise DashenApiError(f"累计充值上下文异常：{msg}")
+
+                # 步骤 3：触发异步查询
+                r_proc = await sop_client.post(
+                    f"{SOP_API_BASE}/process",
+                    json={
+                        "contextId": ctx_id,
+                        "sopSession": sop_tool_session,
+                        "async": True,
+                        "inputPayload": None,
+                    },
+                    headers=sop_headers,
+                )
+                if r_proc.status_code != 200:
+                    raise DashenApiError(f"触发累计充值查询失败 (HTTP {r_proc.status_code})")
+                j_proc = r_proc.json()
+                if j_proc.get("code") != 200:
+                    msg = j_proc.get("message") or f"code={j_proc.get('code')}"
+                    raise DashenApiError(f"触发累计充值查询异常：{msg}")
+
+                # 步骤 4：轮询异步查询结果（通常第 1~2 次即返回 finish）
+                for _ in range(15):
+                    await asyncio.sleep(0.8)
+                    r_poll = await sop_client.post(
+                        f"{SOP_API_BASE}/getAsyncProcessResultV2",
+                        json={"contextId": ctx_id, "sopSession": sop_tool_session},
+                        headers=sop_headers,
+                    )
+                    if r_poll.status_code != 200:
+                        raise DashenApiError(f"轮询累计充值结果失败 (HTTP {r_poll.status_code})")
+                    j_poll = r_poll.json()
+                    poll_item = j_poll.get("item") if isinstance(j_poll.get("item"), dict) else {}
+                    status = str(poll_item.get("status") or "")
+                    if status == "finish":
+                        resp_list = poll_item.get("handlerResponseList") or []
+                        msg_html = (
+                            str(((resp_list[0].get("result") or {}).get("message")) or "")
+                            if resp_list and isinstance(resp_list[0], dict)
+                            else ""
+                        )
+                        plain = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", msg_html)).strip()
+                        amt_m = re.search(r"累计充值\s*([0-9.,]+)\s*元", plain)
+                        amount_text = f"{amt_m.group(1)}元" if amt_m else ""
+                        data: dict[str, Any] = {
+                            "amount_text": amount_text,
+                            "raw_text": plain,
+                            "role_name": cur_binding.role_name,
+                            "server_id": cur_binding.server_id,
+                        }
+                        ts = db.set_cache(cur_binding.qq_id, "ds_recharge", data)
+                        return data, False, ts
+                    if status in ("error", "failed", "fail"):
+                        raise DashenApiError("官方累计充值查询返回失败状态，请稍后重试")
+
+                raise DashenApiError("查询累计充值超时，请稍后重试")
+
+        raise DashenApiError("查询累计充值失败，请稍后重试")
 
 
 dashen_api = DashenApiClient()

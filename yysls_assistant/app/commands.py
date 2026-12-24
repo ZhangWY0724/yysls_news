@@ -127,6 +127,7 @@ def build_help_text(prefix: str) -> str:
         f"• {prefix}止戈 / {prefix}pvp / {prefix}论剑 / {prefix}争锋 / {prefix}群策 / {prefix}演武 / {prefix}天下争鸣 [10|30|7天|赛季] [@群友]  生成止戈汇总或单模式深度战绩长图\n"
         f"• {prefix}扫码绑定 / {prefix}大神绑定  仅限私聊，网易大神扫码绑定（专用于侠境/试剑 PVE 战报）\n"
         f"• {prefix}pve / {prefix}副本 / {prefix}侠境 / {prefix}试剑 [编号|刷新] [@群友]  默认查副本记录列表（{prefix}pve不区分侠境/试剑），加编号查单场双Boss整场战报\n"
+        f"• {prefix}充值 / {prefix}累计充值 [刷新]  仅限私聊，查询当前角色累计充值金额（需先完成大神扫码绑定）\n"
         f"• {prefix}大神解绑  解除网易大神扫码绑定（不影响小程序绑定）\n"
         f"• {prefix}刷新  跳过 30 分钟缓存，立即拉取最新数据\n"
         f"• {prefix}开启提醒 [私聊|群聊] / {prefix}关闭提醒  心力/体力快满自动提醒\n"
@@ -374,7 +375,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
                             f"角色：{ds_b.role_name}（ID：{ds_b.role_id}）\n"
                             f"大神昵称：{ds_b.ds_nick or '已绑定'}\n"
                             f"现在可以在群里或私聊发送 {prefix}pve、{prefix}侠境、{prefix}试剑 查看副本记录与单场全队明细啦！\n"
-                            f"（注：如需查面板/装备/毕业率/体力/探索/止戈，仍需单独通过 {prefix}绑定 绑定小程序）"
+                            f"（也可以私聊发送 {prefix}充值 查询累计充值金额；如需查面板/装备/毕业率/体力/探索/止戈，仍需单独通过 {prefix}绑定 绑定小程序）"
                         ),
                     )
                 except asyncio.CancelledError:
@@ -391,11 +392,56 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
         return
 
     if cmd in ("大神解绑", "解绑大神", "dsunbind"):
+        dashen_api.clear_gmsdk_token_cache(user_id)
         if db.delete_dashen_binding(user_id):
             onebot_client.log("INFO", f"[大神解绑] QQ {user_id} 已解除网易大神绑定")
             await reply("已解除你的网易大神扫码绑定并清除本地会话与战报缓存（不影响小程序绑定）。")
         else:
             await reply("你尚未通过网易大神扫码绑定角色。")
+        return
+
+    # 3.6 累计充值金额查询（强制仅限私聊、不支持 @他人，保护个人消费隐私）
+    if cmd in ("充值", "累计充值", "查充值", "recharge"):
+        if msg_type == "group":
+            await reply(
+                f"累计充值金额属于个人隐私，请私聊我发送：{prefix}充值",
+                quote=False,
+            )
+            return
+        ds_binding = db.get_dashen_binding(user_id)
+        if ds_binding is None:
+            await reply(
+                f"累计充值查询需通过网易大神扫码授权。\n"
+                f"请私聊我发送：{prefix}扫码绑定（手机网易大神 App 扫一扫即可，与小程序绑定相互独立）"
+            )
+            return
+        try:
+            force = "刷新" in arg
+            rdata, from_cache, ts_r = await dashen_api.get_recharge_amount(ds_binding, force_refresh=force)
+            amount_text = str(rdata.get("amount_text") or "")
+            raw_text = str(rdata.get("raw_text") or "")
+            role_name = str(rdata.get("role_name") or ds_binding.role_name or "无名游侠")
+            cache_note = "缓存" if from_cache else "最新查询"
+            sync_time = datetime.fromtimestamp(ts_r).strftime("%m-%d %H:%M")
+            if amount_text:
+                await reply(
+                    f"【{role_name} · 累计充值】\n"
+                    f"当前累计充值：{amount_text}\n"
+                    f"数据时间：{sync_time}（{cache_note}，官方数据存在一定延迟）"
+                )
+            else:
+                await reply(
+                    f"【{role_name} · 累计充值】\n"
+                    f"{raw_text or '未获取到充值信息'}\n"
+                    f"数据时间：{sync_time}（{cache_note}）"
+                )
+        except DashenAuthExpiredError as exc:
+            await reply(str(exc))
+        except DashenApiError as exc:
+            await reply(f"查询累计充值失败：{exc}")
+        except Exception as exc:
+            onebot_client.log("ERROR", f"查询累计充值异常: {exc}")
+            await reply(f"查询累计充值出错：{exc}")
         return
 
     if cmd in ("pve", "副本", "侠境", "百业侠境", "试剑", "xiajing", "shijian"):

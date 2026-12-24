@@ -12,7 +12,7 @@
 | 通道 | 绑定指令与数据表 | 职责范围 |
 | :--- | :--- | :--- |
 | **微信小程序通道** | `/绑定 <token>` → `bindings` 表（`app/yysls_api.py`） | `/面板` `/装备` `/属性` `/毕业率` `/体力` `/心力` `/鹅` `/探索` `/止戈`（含 5 模式）`/top` `/刷新` 及定时巡检提醒 |
-| **网易大神通道** | `/扫码绑定`（仅私聊）→ `dashen_bindings` 表（`app/dashen_api.py`） | **仅负责 PVE 秘境战报**：`/pve` `/侠境` `/试剑`（不带编号默认出记录列表，带编号出单场双 Boss 整场合图、本人输出/治疗剖析、伤害构成、技能明细 Top 8 与全队 5/10 人榜） |
+| **网易大神通道** | `/扫码绑定`（仅私聊）→ `dashen_bindings` 表（`app/dashen_api.py`） | **PVE 秘境战报与累计充值查询**：`/pve` `/侠境` `/试剑`（不带编号默认出记录列表，带编号出单场双 Boss 整场合图、本人输出/治疗剖析、伤害构成、技能明细 Top 8 与全队 5/10 人榜）；`/充值` `/累计充值`（强制仅限私聊、不支持 `@他人`） |
 
 > 若仅扫码绑定了网易大神而未绑定小程序 Token，查询 `/面板` `/装备` `/体力` 等小程序功能仍会提示先绑定小程序，不使用大神数据拼凑不完整面板。
 
@@ -91,3 +91,29 @@
 ### 4. 公开静态字典（免鉴权 GET）
 - 流派组合字典：`https://s.166.net/config/ds_h72/liupai_data.json`（键如 `"20901-20703"` → `"破竹鸢"`）
 - 武学字典：`https://s.166.net/config/ds_h72/kongfu_data.json`
+
+---
+
+## 四、累计充值金额查询（Web `gmSdkToken` + SOP 异步链路）
+
+复用现有网易大神 Web 扫码登录态，无需额外抓包或 App 动态签名。
+
+1. **换取 `gmSdkToken`**（需 `GL-CheckSum` 与 Web Cookie）
+   - `POST https://inf.ds.163.com/v1/web/role/getGmsdkToken`
+   - Body：`{"roleId":"<roleId>","server":"<server>","appKey":"h72"}`
+   - 返回：`result.gmSdkToken`（JWT，官方有效期 2 小时，本地内存缓存 90 分钟）
+2. **兑换 SOP 会话**（免 Cookie、免签名）
+   - `GET https://game.16163.com/api/opd/sop/sopH5Tool/tokenIndex?application=god-gmsdk&profile=server&from=xiaoyi&sopId=682c299b7c8cf6078651b730&token=<gmSdkToken>`（禁自动重定向）
+   - 从 `302` 响应头 `Location` 中提取 `sopSession`
+3. **初始化上下文**
+   - `POST https://turing.gameyw.netease.com/sop-api/api/out/context/initBySession`
+   - Body：`{"sopSession":"<sopSession>"}` → 返回 `item.contextId` 与新 `item.sopSession`
+4. **触发异步查询**
+   - `POST https://turing.gameyw.netease.com/sop-api/api/out/context/process`
+   - Body：`{"contextId":"<contextId>","sopSession":"<sopSession>","async":true,"inputPayload":null}`
+5. **轮询结果**
+   - `POST https://turing.gameyw.netease.com/sop-api/api/out/context/getAsyncProcessResultV2`
+   - Body：`{"contextId":"<contextId>","sopSession":"<sopSession>"}`
+   - 当 `item.status == "finish"` 时，从 `item.handlerResponseList[0].result.message` 去除 HTML 标签并提取金额（如 `367元`）。
+
+> 隐私约束：`/充值`、`/累计充值` 仅限私聊触发，禁止群内查询或 `@他人` 查询，结果按 `ds_recharge` 缓存键遵循全局缓存 TTL（默认 30 分钟，支持附带 `刷新` 参数强制刷新）。
