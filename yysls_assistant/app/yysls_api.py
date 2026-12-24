@@ -266,5 +266,24 @@ class YyslsApiClient:
         ts = db.set_cache(binding.qq_id, cache_key, bundle)
         return bundle, False, ts
 
+    async def get_baiye_basic(
+        self,
+        binding: UserBinding,
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[dict[str, Any], bool, float]:
+        """拉取角色所属百业基础信息与全员名单（GET /hun/basic），带本地缓存"""
+        ttl = max(60, int(config_store.load().cache_ttl_minutes) * 60)
+        if not force_refresh:
+            cached, ts = db.get_cache(binding.qq_id, "baiye_basic", ttl)
+            if cached is not None:
+                return cached, True, ts
+
+        data = await self._get("/hun/basic", binding.access_token)
+        if not isinstance(data, dict) or not (data.get("clubId") or data.get("clubName")):
+            raise YyslsApiError("当前角色暂未加入百业，或暂未同步到百业信息")
+        ts = db.set_cache(binding.qq_id, "baiye_basic", data)
+        return data, False, ts
+
 
 yysls_api = YyslsApiClient()

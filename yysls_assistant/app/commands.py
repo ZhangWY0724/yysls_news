@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.baiye_renderer import render_baiye_card
 from app.config import config_store
 from app.dashen_api import DashenApiError, DashenAuthExpiredError, dashen_api
 from app.dashen_renderer import render_pve_battle_card, render_pve_list_card
@@ -124,6 +125,7 @@ def build_help_text(prefix: str) -> str:
         f"• {prefix}鹅 / {prefix}鹅力 / {prefix}战力 / {prefix}造诣 [@群友]  生成近 8 天造诣折线图与里程碑长图\n"
         f"• {prefix}top / {prefix}排行 / {prefix}榜单  查看全库武林造诣榜 TOP 10 与我的排名\n"
         f"• {prefix}探索 [@群友]  生成八大区域探索度与四项采集明细长图\n"
+        f"• {prefix}百业 [刷新] [@群友]  生成所属百业基本信息、社长副社长与全员名单长图\n"
         f"• {prefix}止戈 / {prefix}pvp / {prefix}论剑 / {prefix}争锋 / {prefix}群策 / {prefix}演武 / {prefix}天下争鸣 [10|30|7天|赛季] [@群友]  生成止戈汇总或单模式深度战绩长图\n"
         f"• {prefix}扫码绑定 / {prefix}大神绑定  仅限私聊，网易大神扫码绑定（专用于侠境/试剑 PVE 战报）\n"
         f"• {prefix}pve / {prefix}副本 / {prefix}侠境 / {prefix}试剑 [编号|刷新] [@群友]  默认查副本记录列表（{prefix}pve不区分侠境/试剑），加编号查单场双Boss整场战报\n"
@@ -584,6 +586,7 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
         "体力", "心力", "日常", "不肝",
         "鹅", "鹅力", "战力", "造诣", "鹅值", "goose",
         "探索", "探索度", "区域",
+        "百业",
         "止戈", "论剑", "争锋", "群策", "演武", "天下争鸣", "争鸣", "pvp", "zhige",
     )
     target_qq = other_ats[0] if (other_ats and cmd in other_at_cmds) else user_id
@@ -789,4 +792,24 @@ async def handle_onebot_message(event: dict[str, Any]) -> None:
         except Exception as exc:
             onebot_client.log("ERROR", f"渲染止戈战绩图失败: {exc}")
             await reply(f"生成止戈战绩图出错：{exc}")
+        return
+
+    # 13. 百业基本信息、社长副社长与全员名单长图
+    if cmd == "百业":
+        try:
+            force = "刷新" in arg
+            baiye_data, _, ts_b = await yysls_api.get_baiye_basic(binding, force_refresh=force)
+            img_path = await render_baiye_card(
+                baiye_data,
+                binding.qq_id,
+                ts_b,
+                self_role_id=str(binding.role_id or ""),
+                force=force,
+            )
+            await reply(image_path=img_path)
+        except YyslsApiError as exc:
+            await reply(f"查询百业信息失败：{exc}")
+        except Exception as exc:
+            onebot_client.log("ERROR", f"渲染百业信息图失败: {exc}")
+            await reply(f"生成百业信息图出错：{exc}")
         return
