@@ -34,10 +34,13 @@ from app.renderer import (
     fonts,
 )
 
-BAIYE_RENDER_VER = "baiye_2x_v2"
+BAIYE_RENDER_VER = "baiye_2x_v5"
 BAIYE_W = 880
 BAIYE_PAD = 24
 BAIYE_INNER_W = BAIYE_W - BAIYE_PAD * 2
+BAIYE_MAX_CAPACITY = 100
+BAIYE_FORMAL_CAP = 80
+BAIYE_APPRENTICE_CAP = 20
 
 # 已确认的系统职位 ID 名称（未知 ID 如 9 不做猜测）
 KNOWN_POST_NAMES: dict[int, str] = {
@@ -213,6 +216,27 @@ async def render_baiye_card(
     }
 
     online_cnt = sum(1 for m in members if _parse_int(m.get("isOnline")) == 1)
+    # 人员分布统计：post 含 4 为学徒，其余（含社长/副社长/指挥/自定义称号/普通社众）均属正式成员
+    apprentice_cnt = 0
+    pure_member_cnt = 0
+    titled_member_cnt = 0
+    for m in members:
+        raw_posts = m.get("post") or []
+        pids: set[int] = set()
+        for p in raw_posts:
+            try:
+                pids.add(int(p))
+            except (TypeError, ValueError):
+                pass
+        if 4 in pids:
+            apprentice_cnt += 1
+        elif pids == {3} and not (m.get("customPosts") or {}):
+            pure_member_cnt += 1
+        else:
+            titled_member_cnt += 1
+    formal_cnt = pure_member_cnt + titled_member_cnt
+    vacant_cnt = max(0, BAIYE_MAX_CAPACITY - member_num)
+
     kf_vals = [_parse_int(m.get("maxXiuweiKungfu")) for m in members if _parse_int(m.get("maxXiuweiKungfu")) > 0]
     avg_kf = int(round(sum(kf_vals) / len(kf_vals))) if kf_vals else 0
     max_kf = max(kf_vals) if kf_vals else 0
@@ -252,7 +276,7 @@ async def render_baiye_card(
     images_map: dict[str, Image.Image] = await _fetch_cached_images(avatar_urls) if avatar_urls else {}
 
     # 2. 动态计算整体画布高度
-    header_h = 186
+    header_h = 228
     sec_gap = 18
     sec_title_h = 28
 
@@ -341,15 +365,17 @@ async def render_baiye_card(
     d.text((x1 - 20 - _tw(sync_str, f_sync), y + 54), sync_str, font=f_sync, fill=(154, 158, 166))
 
     # 底部 4 项核心指标条
-    stat_y1 = y + 104
-    stat_y2 = y + header_h - 14
+    stat_y1 = y + 102
+    stat_y2 = y + 168
     stat_x1 = x0 + 18
     stat_x2 = x1 - 18
     d.rounded_rectangle([(stat_x1, stat_y1), (stat_x2, stat_y2)], radius=10, fill=BG_INK_CARD, outline=(58, 62, 70), width=1)
 
+    cap_label = f"{member_num} / {BAIYE_MAX_CAPACITY}" if member_num <= BAIYE_MAX_CAPACITY else f"{member_num} 人"
+    vacant_label = f"空位 {vacant_cnt}" if vacant_cnt > 0 else "已满员"
     stats = [
         ("百业声望", f"{club_fame:,}", "繁荣度"),
-        ("百业成员", f"{member_num} 人", f"在线 {online_cnt} 人"),
+        ("百业成员", cap_label, vacant_label),
         ("平均造诣", f"{avg_kf:,}" if avg_kf else "-", f"最高 {max_kf:,}" if max_kf else "-"),
         ("本周总活跃", f"{total_live:,}", f"人均 {avg_live:,}"),
     ]
@@ -365,7 +391,48 @@ async def render_baiye_card(
         d.text((pad_l, stat_y1 + 8), k_lbl, font=f_sk, fill=(164, 168, 176))
         d.text((pad_l, stat_y1 + 25), v_txt, font=f_sv, fill=TEXT_GOLD if idx in (0, 2) else TEXT_WHITE)
         sub_w = _tw(sub_txt, f_ss)
-        d.text((cx1 + cell_w - 14 - sub_w, stat_y1 + 44), sub_txt, font=f_ss, fill=(142, 146, 156))
+        d.text((cx1 + cell_w - 14 - sub_w, stat_y1 + 43), sub_txt, font=f_ss, fill=(142, 146, 156))
+
+    # 人员分布图例 + 100人容量进度条（社众/正式成员 + 学徒 + 空位）
+    dist_y = stat_y2 + 10
+    f_dl = fonts.get(11, bold=True)
+    f_dt = fonts.get(11)
+    d.text((stat_x1 + 2, dist_y), "人员分布", font=f_dl, fill=(214, 210, 198))
+
+    cur_dx = stat_x1 + _tw("人员分布", f_dl) + 14
+    legend_items = [
+        (TEXT_GOLD, f"成员 {formal_cnt}/{BAIYE_FORMAL_CAP}"),
+        ((118, 176, 224), f"学徒 {apprentice_cnt}/{BAIYE_APPRENTICE_CAP}"),
+        ((102, 108, 118), f"空位 {vacant_cnt}"),
+    ]
+    for dot_c, l_txt in legend_items:
+        d.ellipse([(cur_dx, dist_y + 4), (cur_dx + 7, dist_y + 11)], fill=dot_c)
+        d.text((cur_dx + 11, dist_y), l_txt, font=f_dt, fill=(192, 196, 204))
+        cur_dx += 11 + _tw(l_txt, f_dt) + 18
+
+    cap_note = f"上限 {BAIYE_MAX_CAPACITY}（{BAIYE_FORMAL_CAP}成员 + {BAIYE_APPRENTICE_CAP}学徒）"
+    d.text((stat_x2 - _tw(cap_note, f_dt) - 2, dist_y), cap_note, font=f_dt, fill=(144, 148, 158))
+
+    bar_y1 = dist_y + 22
+    bar_y2 = bar_y1 + 8
+    bar_w = stat_x2 - stat_x1
+    cap_denom = float(max(BAIYE_MAX_CAPACITY, member_num, 1))
+    d.rounded_rectangle([(stat_x1, bar_y1), (stat_x2, bar_y2)], radius=4, fill=(56, 60, 68))
+
+    # 分段渲染：正式成员（鎏金）+ 学徒（天青蓝），与图例颜色一一对应
+    bx = float(stat_x1)
+    seg_specs = [
+        (formal_cnt, TEXT_GOLD),
+        (apprentice_cnt, (112, 172, 220)),
+    ]
+    for cnt_s, seg_c in seg_specs:
+        if cnt_s <= 0:
+            continue
+        sw_seg = bar_w * (cnt_s / cap_denom)
+        ex = min(float(stat_x2), bx + sw_seg)
+        if ex - bx >= 2:
+            d.rounded_rectangle([(bx, bar_y1), (ex, bar_y2)], radius=3, fill=seg_c)
+        bx = ex + 1.5
 
     y += header_h
 
