@@ -488,8 +488,7 @@ async def render_zhige_card(
         if cached is not None:
             return cached
 
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     role_name = str(role_data.get("roleName") or "无名游侠")
     avatar_url = game_configs.get_avatar_url(role_data.get("roleAvatar"))
@@ -976,8 +975,7 @@ async def render_zhige_summary_card(
         if cached is not None:
             return cached
 
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     role_name = str(role_data.get("roleName") or "无名游侠")
     avatar_url = game_configs.get_avatar_url(role_data.get("roleAvatar"))

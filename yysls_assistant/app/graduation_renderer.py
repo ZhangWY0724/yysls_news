@@ -140,8 +140,7 @@ async def render_graduation_card(
     若当前流派尚未接入模型，会直接抛出 UnsupportedLiupaiError。
     """
     ensure_dirs()
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     report = await asyncio.to_thread(evaluate_graduation, data)
 
@@ -493,7 +492,7 @@ async def render_graduation_card(
         width=1,
     )
     draw.rounded_rectangle([(lx + 16, y + 17), (lx + 20, y + 35)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
-    draw.text((lx + 28, y + 14), "115阶单条满值词条收益榜", font=fonts.get(15, bold=True), fill=TEXT_DARK)
+    draw.text((lx + 28, y + 14), "120阶单条满值词条收益榜", font=fonts.get(15, bold=True), fill=TEXT_DARK)
     rh_g = "当前收益" if report.is_best_xinfa else "当前 / 推荐"
     draw.text((lx + col_w - 16 - _tw(rh_g, fonts.get(11, bold=False)), y + 17), rh_g, font=fonts.get(11, bold=False), fill=TEXT_MUTED)
 

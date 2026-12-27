@@ -80,6 +80,7 @@ LIUPAI_FULL_NAMES: dict[str, str] = {
     "霆": "鸣金·霆",
     "威": "裂石·威",
     "钧": "裂石·钧",
+    "霄": "裂石·霄",
     "玉": "牵丝·玉",
     "霖": "牵丝·霖",
     "翊": "牵丝·翊",
@@ -126,6 +127,7 @@ class GameConfigRepository:
         self._data: dict[str, Any] = {}
         self._last_updated: str = ""
         self._last_updated_ts: float = 0.0
+        self._refresh_lock: asyncio.Lock | None = None
         self._load_from_disk()
 
     def _load_from_disk(self) -> None:
@@ -151,6 +153,16 @@ class GameConfigRepository:
         if not self.is_ready():
             return True
         return (time.time() - self._last_updated_ts) > max_age_hours * 3600
+
+    async def ensure_fresh(self, max_age_hours: float = 24.0) -> None:
+        """确保静态配置表已加载且未过期（带异步锁防并发重复拉取）"""
+        if not self.is_stale(max_age_hours):
+            return
+        if self._refresh_lock is None:
+            self._refresh_lock = asyncio.Lock()
+        async with self._refresh_lock:
+            if self.is_stale(max_age_hours):
+                await self.refresh_all(force=False)
 
     async def refresh_all(self, force: bool = False) -> dict[str, Any]:
         if not force and not self.is_stale():
@@ -282,16 +294,52 @@ class GameConfigRepository:
             val_str = str(value)
         return cn, val_str
 
-    def format_affix(self, affix_id: str | int, value: float) -> tuple[str, str, bool]:
+    def format_affix(
+        self,
+        affix_id: str | int,
+        value: float,
+        *,
+        force_dingyin: bool = False,
+    ) -> tuple[str, str, bool]:
         """返回 (词条中文描述, 格式化数值, 是否为定音词条)"""
         k = str(affix_id)
-        info = (self._data.get("equip_tiaolv") or {}).get(k)
+        tiaolv_map = self._data.get("equip_tiaolv") or {}
+        dingyin_map = self._data.get("equip_dingyin") or {}
+
+        info = None if force_dingyin else tiaolv_map.get(k)
         is_dingyin = False
         if not info:
-            info = (self._data.get("equip_dingyin") or {}).get(k)
+            info = dingyin_map.get(k)
             is_dingyin = info is not None
+
+        # 兜底 1：官网 equip_dingyin.txt 偶尔漏配新高阶定音（如 120 阶 330701/330702/330703），
+        # 按 6 位定音 ID 前两位逐档向下回退匹配同后缀词条（330701 -> 320701 外功穿透）
+        if not info and len(k) == 6 and k.isdigit():
+            prefix2 = int(k[:2])
+            suffix4 = k[2:]
+            for step in (1, 2, 3):
+                cand = dingyin_map.get(f"{prefix2 - step:02d}{suffix4}")
+                if cand:
+                    info = cand
+                    is_dingyin = True
+                    break
+
+        # 兜底 2：若未来新高阶 8 位调律词条暂未同步，按前三位 -5 向下回退（如 126xxxxx -> 121xxxxx）
+        if not info and not force_dingyin and len(k) == 8 and k.isdigit():
+            prefix3 = int(k[:3])
+            suffix5 = k[3:]
+            for step in (5, 10):
+                cand = tiaolv_map.get(f"{prefix3 - step}{suffix5}")
+                if cand:
+                    info = cand
+                    is_dingyin = False
+                    break
+
+        if force_dingyin:
+            is_dingyin = True
+
         if not info:
-            return f"词条#{k}", f"{value:.2f}", False
+            return f"词条#{k}", f"{value:.2f}", is_dingyin
 
         desc = str(info.get("affix_des") or f"词条#{k}")
         fmt = str(info.get("value_show_form") or "{0:.1f}")

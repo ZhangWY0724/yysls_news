@@ -46,7 +46,7 @@ CARD_W = 800
 PAD = 24
 INNER_W = CARD_W - PAD * 2
 RENDER_SCALE = 2  # 2x 视网膜高清超采样（物理宽 1600px），避免 QQ 压图与小字基线失真
-RENDER_CACHE_VER = "2x_v3"  # 渲染样式版本号，升级视觉排版时修改此值即可自动失效旧 PNG 缓存
+RENDER_CACHE_VER = "2x_v4"  # 渲染样式版本号，升级视觉排版或配置表结构时修改此值即可自动失效旧 PNG 缓存
 RENDER_META_FILE = RENDERS_DIR / "_render_meta.json"
 EXPLORE_BG_DIR = BASE_DIR / "assets" / "explore_bg"
 
@@ -552,8 +552,7 @@ async def render_role_card(data: dict[str, Any], qq_id: int, fetched_at: float, 
         if cached is not None:
             return cached
 
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     role_name = str(data.get("roleName") or "无名游侠")
     role_id = str(data.get("roleId") or "")
@@ -964,8 +963,7 @@ async def render_equip_attr_card(data: dict[str, Any], qq_id: int, fetched_at: f
         if cached is not None:
             return cached
 
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     role_name = str(data.get("roleName") or "无名游侠")
     goose = int(data.get("xiuWeiKungFu") or 0) / 10000.0
@@ -1005,11 +1003,13 @@ async def render_equip_attr_card(data: dict[str, Any], qq_id: int, fetched_at: f
             urls.add(icon_url)
 
         affixes: list[dict[str, Any]] = []
+        tone_dy_id = str(ex.get("toneDeterMin") or "")
         for af in ex.get("baseAffixes") or []:
             arr = af.get("equipmentDetails") or []
             if len(arr) >= 4:
                 aid, aval, ratio, quality = arr[0], float(arr[1]), float(arr[2]), int(arr[3])
-                desc, val_s, is_dy = game_configs.format_affix(aid, aval)
+                is_tone_dy = bool(tone_dy_id) and str(aid) == tone_dy_id
+                desc, val_s, is_dy = game_configs.format_affix(aid, aval, force_dingyin=is_tone_dy)
                 affixes.append(
                     {
                         "desc": desc,
@@ -1282,8 +1282,7 @@ async def render_explore_card(
         if cached is not None:
             return cached
 
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     role_name = str(role_data.get("roleName") or "无名游侠")
     avatar_url = game_configs.get_avatar_url(role_data.get("roleAvatar"))
@@ -1502,8 +1501,7 @@ async def render_goose_card(
         if cached is not None:
             return cached
 
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     role_name = str(role_data.get("roleName") or "无名游侠")
     avatar_url = game_configs.get_avatar_url(role_data.get("roleAvatar"))
@@ -1764,8 +1762,7 @@ async def render_top_card(
     force: bool = False,
 ) -> Path:
     """绘制 2x 超清《燕云十六声》武林造诣榜 TOP 10 + 底部我的排名卡片"""
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     # 按鹅力降序排序
     ranked = sorted(entries, key=lambda x: (-int(x.get("goose_raw") or 0), int(x.get("qq_id") or 0)))

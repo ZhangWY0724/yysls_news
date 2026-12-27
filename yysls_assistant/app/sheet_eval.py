@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any
 
 # ==============================================================================
-# 轻量高速 Excel 公式图求值器（专为燕云十六声多流派 115 阶计算器设计）
-# 支持全部 9 个公式函数: IF / AND / OR / MIN / MAX / SUM / IFERROR / VLOOKUP / XLOOKUP
+# 轻量高速 Excel 公式图求值器（专为燕云十六声多流派 120 阶计算器设计）
+# 支持全部 10 个公式函数: IF / AND / OR / MIN / MAX / SUM / SUMIF / IFERROR / VLOOKUP / XLOOKUP
 # 特点: AST 预编译缓存 + VLOOKUP/XLOOKUP O(1) 行索引 + 惰性求值(安全跳过未触发的 #REF!)
 # ==============================================================================
 
@@ -505,6 +505,61 @@ class _EvalSession:
                                 total += float(x)
                     elif isinstance(v, (int, float)) and not isinstance(v, bool):
                         total += float(v)
+            return total
+
+        if fname == "SUMIF":
+            # SUMIF(range, criteria, [sum_range])，支持通配符 * / ? 与常见比较符
+            crit_range = args[0]
+            crit_raw = self.eval_node(args[1])
+            sum_range = args[2] if len(args) > 2 else crit_range
+
+            def _match_criteria(val: Any) -> bool:
+                if isinstance(crit_raw, str):
+                    cs = crit_raw
+                    for op in (">=", "<=", "<>", ">", "<", "="):
+                        if cs.startswith(op):
+                            rhs = cs[len(op):]
+                            try:
+                                lhs_n, rhs_n = _to_num(val), float(rhs)
+                                if op == ">=":
+                                    return lhs_n >= rhs_n
+                                if op == "<=":
+                                    return lhs_n <= rhs_n
+                                if op == "<>":
+                                    return lhs_n != rhs_n
+                                if op == ">":
+                                    return lhs_n > rhs_n
+                                if op == "<":
+                                    return lhs_n < rhs_n
+                                return lhs_n == rhs_n
+                            except Exception:
+                                ls = str(val or "")
+                                return (ls != rhs) if op == "<>" else (ls == rhs)
+                    if "*" in cs or "?" in cs:
+                        pat = "^" + re.escape(cs).replace(r"\*", ".*").replace(r"\?", ".") + "$"
+                        return re.match(pat, str(val or ""), flags=re.IGNORECASE | re.DOTALL) is not None
+                    return str(val or "").strip().lower() == cs.strip().lower()
+                return _to_num(val) == _to_num(crit_raw)
+
+            total = 0.0
+            if crit_range[0] == "COLRANGE" and sum_range[0] == "COLRANGE":
+                _, c_sh, c_c1, _ = crit_range
+                _, s_sh, s_c1, _ = sum_range
+                c_col = idx_to_col(c_c1)
+                s_col = idx_to_col(s_c1)
+                for r in self.wb.col_rows.get((c_sh, c_c1), ()):
+                    cv = self.get_cell(c_sh, c_col, r)
+                    if _match_criteria(cv):
+                        sv = self.get_cell(s_sh, s_col, r)
+                        if isinstance(sv, (int, float)) and not isinstance(sv, bool):
+                            total += float(sv)
+                return total
+
+            c_vals = self._iter_range_values(crit_range)
+            s_vals = self._iter_range_values(sum_range)
+            for cv, sv in zip(c_vals, s_vals):
+                if _match_criteria(cv) and isinstance(sv, (int, float)) and not isinstance(sv, bool):
+                    total += float(sv)
             return total
 
         if fname == "MIN":

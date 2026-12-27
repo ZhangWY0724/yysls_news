@@ -182,8 +182,7 @@ async def render_baiye_card(
 ) -> Path:
     """渲染百业基本信息、社长/副社长与全部成员名单长图（2x 高清古风水墨风）"""
     ensure_dirs()
-    if not game_configs.is_ready():
-        await game_configs.refresh_all(force=False)
+    await game_configs.ensure_fresh()
 
     out_path = RENDERS_DIR / f"baiye_{qq_id}.png"
     cache_key = _build_cache_key(baiye_data, self_role_id, fetched_ts)

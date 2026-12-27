@@ -254,8 +254,7 @@ async def render_pve_battle_card(
         if cached is not None:
             return cached
 
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     boss_groups: list[dict[str, Any]] = battle_detail.get("bossGroups") or []
     fb_name = str(battle_record.get("fbName") or (boss_groups[0].get("fbName") if boss_groups else "秘境战报"))
@@ -807,8 +806,7 @@ async def render_pve_list_card(
         if cached is not None:
             return cached
 
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     av_url = game_configs.get_avatar_url(role_avatar)
     imgs = await _fetch_cached_images({av_url} if av_url else set())

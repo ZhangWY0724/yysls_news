@@ -8,8 +8,8 @@ from app.game_configs import EQUIP_SLOT_NAMES, game_configs, resolve_liupai_labe
 from app.sheet_eval import CompiledWorkbook, load_compiled_workbook
 
 MODELS_DIR = Path(__file__).resolve().parent / "graduation_models"
-DEFAULT_DECAY_K_115 = 0.756143671875  # 115 阶面板折算系数（优先按角色装备实值实时反推）
-CHENGYIN_CAP = 0.94  # 115 阶调律承音最高满度 94%
+DEFAULT_DECAY_K_120 = 0.6609  # 120 阶面板折算系数（优先按角色装备实值实时反推）
+CHENGYIN_CAP = 0.94  # 120 阶调律承音最高满度 94%
 MAIN_EQUIP_SLOTS = ("1", "2", "3", "4", "5", "8", "10", "11")
 ATTACK_EQUIP_SLOTS = ("1", "2", "10", "11")
 DEFENSE_EQUIP_SLOTS = ("3", "4", "5", "8")
@@ -19,32 +19,33 @@ SUIT_NAME_ALIASES: dict[str, str] = {
     "烟柳重重": "烟柳",
 }
 
-# 已支持全 12 大流派注册表（key 为 kongfu.json 中的 liupai_name 简称）
+# 已支持全 13 大流派注册表（key 为 kongfu.json 中的 liupai_name 简称）
 SUPPORTED_LIUPAI: dict[str, dict[str, str]] = {
-    "虹": {"full_name": "鸣金·虹", "model_file": "mingjin_hong_115.json.gz"},
-    "影": {"full_name": "鸣金·影", "model_file": "mingjin_ying_115.json.gz"},
-    "霆": {"full_name": "鸣金·霆", "model_file": "mingjin_ting_115.json.gz"},
-    "威": {"full_name": "裂石·威", "model_file": "lieshi_wei_115.json.gz"},
-    "钧": {"full_name": "裂石·钧", "model_file": "lieshi_jun_115.json.gz"},
-    "玉": {"full_name": "牵丝·玉", "model_file": "qiansi_yu_115.json.gz"},
-    "霖": {"full_name": "牵丝·霖", "model_file": "qiansi_lin_115.json.gz"},
-    "翊": {"full_name": "牵丝·翊", "model_file": "qiansi_yi_115.json.gz"},
-    "风": {"full_name": "破竹·风", "model_file": "pozhu_feng_115.json.gz"},
-    "尘": {"full_name": "破竹·尘", "model_file": "pozhu_chen_115.json.gz"},
-    "鸢": {"full_name": "破竹·鸢", "model_file": "pozhu_yuan_115.json.gz"},
-    "樽": {"full_name": "破竹·樽", "model_file": "pozhu_zun_115.json.gz"},
+    "虹": {"full_name": "鸣金·虹", "model_file": "mingjin_hong_120.json.gz"},
+    "影": {"full_name": "鸣金·影", "model_file": "mingjin_ying_120.json.gz"},
+    "霆": {"full_name": "鸣金·霆", "model_file": "mingjin_ting_120.json.gz"},
+    "威": {"full_name": "裂石·威", "model_file": "lieshi_wei_120.json.gz"},
+    "钧": {"full_name": "裂石·钧", "model_file": "lieshi_jun_120.json.gz"},
+    "霄": {"full_name": "裂石·霄", "model_file": "lieshi_xiao_120.json.gz"},
+    "玉": {"full_name": "牵丝·玉", "model_file": "qiansi_yu_120.json.gz"},
+    "霖": {"full_name": "牵丝·霖", "model_file": "qiansi_lin_120.json.gz"},
+    "翊": {"full_name": "牵丝·翊", "model_file": "qiansi_yi_120.json.gz"},
+    "风": {"full_name": "破竹·风", "model_file": "pozhu_feng_120.json.gz"},
+    "尘": {"full_name": "破竹·尘", "model_file": "pozhu_chen_120.json.gz"},
+    "鸢": {"full_name": "破竹·鸢", "model_file": "pozhu_yuan_120.json.gz"},
+    "樽": {"full_name": "破竹·樽", "model_file": "pozhu_zun_120.json.gz"},
 }
 
-# 115 阶满值调律词条原始参考（用于单条满值词条边际收益估算）
-AFFIX_FULL_115 = {
-    "min_w": 139.6,
-    "max_w": 139.6,
-    "elem_max": 79.2,
-    "elem_min": 79.2,
-    "boss_raw": 0.059,
-    "all_wu_raw": 0.056,
-    "weapon_raw": 0.113,
-    "qishu_raw": 0.113,
+# 120 阶满值调律词条原始参考（用于单条满值词条边际收益估算）
+AFFIX_FULL_120 = {
+    "min_w": 160.4,
+    "max_w": 160.4,
+    "elem_max": 90.8,
+    "elem_min": 90.8,
+    "boss_raw": 0.0678,
+    "all_wu_raw": 0.0648,
+    "weapon_raw": 0.1295,
+    "qishu_raw": 0.1295,
     "bash_shi": 0.014,
 }
 
@@ -60,6 +61,7 @@ WEAPON_FIELD_TO_TIAOLV: dict[str, str] = {
     "hengdaoDamageScale": "横刀武学增伤",
     "qiangDamageScale": "枪武学增伤",
     "jianDamageScale": "剑武学增伤",
+    "panlonggunDamageScale": "盘龙棍武学增伤",
 }
 
 ELEMENT_ATTR_FIELDS: dict[str, tuple[str, str, int]] = {
@@ -206,12 +208,14 @@ def _scan_equips_generic(data: dict[str, Any], meta: dict[str, Any]) -> dict[str
             elif slot in DEFENSE_EQUIP_SLOTS:
                 def_suit_counts[sname] = def_suit_counts.get(sname, 0) + 1
 
+        tone_dy_id = str(ex.get("toneDeterMin") or "")
         for af in ex.get("baseAffixes") or []:
             arr = af.get("equipmentDetails") or []
             if len(arr) < 4:
                 continue
             aid, aval, ratio, quality = arr[0], float(arr[1]), float(arr[2]), int(arr[3])
-            desc, val_str, is_dy = game_configs.format_affix(aid, aval)
+            is_tone_dy = bool(tone_dy_id) and str(aid) == tone_dy_id
+            desc, val_str, is_dy = game_configs.format_affix(aid, aval, force_dingyin=is_tone_dy)
 
             if is_dy:
                 if "外功穿透" in desc:
@@ -327,7 +331,7 @@ def _scan_equips_generic(data: dict[str, Any], meta: dict[str, Any]) -> dict[str
                     deltas["qishu_qt_raw"] += add_v
 
     # 动态反推折算系数 k
-    decay_k = DEFAULT_DECAY_K_115
+    decay_k = DEFAULT_DECAY_K_120
     w_pen_panel = float(dmg.get("wAtkPen") or 0.0)
     # 注意部分心法（征人归/凝神章）会加 5.1 外穿导致 wAtkPen > raw_pen_dy_sum * 0.756，因此优先用不受心法干扰的武器/全武/首领增伤反推，再回退外穿
     k_candidates: list[float] = []
@@ -351,7 +355,7 @@ def _scan_equips_generic(data: dict[str, Any], meta: dict[str, Any]) -> dict[str
     all_4suits = active_atk_suits + active_def_suits
     suit_default = str(meta.get("suit_default") or "")
     # 按优先级选出最有意义的套装填入 G2
-    known_formula_suits = {"撼天", "时雨", "烟柳", "裁云", "浣花", "连星", "倾觞", "燕归", "断岳", "飞隼", "寒芒", "玉斗"}
+    known_formula_suits = {"撼天", "时雨", "烟柳", "裁云", "浣花", "连星", "倾觞", "燕归", "断岳", "飞隼", "寒芒", "玉斗", "流火"}
     active_suit = "其他"
     if suit_default and suit_default in all_4suits:
         active_suit = suit_default
@@ -884,27 +888,27 @@ def evaluate_graduation(data: dict[str, Any]) -> GraduationReport:
         }
     )
 
-    # 4. 个性化单条 115 阶满值词条边际收益榜（同时算当前心法 & 推荐心法）
+    # 4. 个性化单条 120 阶满值词条边际收益榜（同时算当前心法 & 推荐心法）
     k = scan["decay_k"]
     g_cur_base = cur_res["grad_rate"]
     g_rec_base = best_cur_grad_pct / 100.0
 
     # 按流派动态选择最关心的 10 个词条（包含溢出项用于诊断提醒）
     cand_items: list[tuple[str, str, float]] = [
-        (f"{w1_short}增伤(满条)" if not has_bm_qishu else "奇术增伤(满条)", "w1_dmg" if not has_bm_qishu else "qishu_dt", AFFIX_FULL_115["weapon_raw"] * k),
-        ("首领增伤(满条)", "boss_dmg", AFFIX_FULL_115["boss_raw"] * k),
-        ("最小外功(+139.6)", "min_w", AFFIX_FULL_115["min_w"]),
-        ("最大外功(+139.6)", "max_w", AFFIX_FULL_115["max_w"]),
-        ("全武增效(满条)", "all_wu", AFFIX_FULL_115["all_wu_raw"] * k),
-        (f"最大{elem_name}/无相(+79.2)", elem_max_key, AFFIX_FULL_115["elem_max"]),
-        (f"最小{elem_name}(+79.2)", elem_min_key, AFFIX_FULL_115["elem_min"]),
+        (f"{w1_short}增伤(满条)" if not has_bm_qishu else "奇术增伤(满条)", "w1_dmg" if not has_bm_qishu else "qishu_dt", AFFIX_FULL_120["weapon_raw"] * k),
+        ("首领增伤(满条)", "boss_dmg", AFFIX_FULL_120["boss_raw"] * k),
+        ("最小外功(+160.4)", "min_w", AFFIX_FULL_120["min_w"]),
+        ("最大外功(+160.4)", "max_w", AFFIX_FULL_120["max_w"]),
+        ("全武增效(满条)", "all_wu", AFFIX_FULL_120["all_wu_raw"] * k),
+        (f"最大{elem_name}/无相(+90.8)", elem_max_key, AFFIX_FULL_120["elem_max"]),
+        (f"最小{elem_name}(+90.8)", elem_min_key, AFFIX_FULL_120["elem_min"]),
         ("精准补满", "acr", max(0.0, 1.0 - cur_panel["acr"])),
-        ("会意/势(+1.4%会意)", "bash", AFFIX_FULL_115["bash_shi"]),
+        ("会意/势(+1.4%会意)", "bash", AFFIX_FULL_120["bash_shi"]),
         ("黄字会心(+5%生效)", "cri", 0.05),
     ]
     # 若副武器在基准中也有占比（如双刀+绳镖、伞+扇、拳甲+双刀），把全武换成副武或保留最关键项
     if bm["w2_dmg"] > 0.01 and not has_bm_qishu:
-        cand_items.insert(1, (f"{w2_short}增伤(满条)", "w2_dmg", AFFIX_FULL_115["weapon_raw"] * k))
+        cand_items.insert(1, (f"{w2_short}增伤(满条)", "w2_dmg", AFFIX_FULL_120["weapon_raw"] * k))
         cand_items = cand_items[:10]
 
     marginal_gains: list[dict[str, Any]] = []
@@ -976,7 +980,7 @@ def evaluate_graduation(data: dict[str, Any]) -> GraduationReport:
 
     suit_def = str(meta.get("suit_default") or "")
     if suit_def and scan["active_suit"] != suit_def:
-        diagnostics.append(f"当前识别套装为「{scan['active_suit']}」，{meta['full_name']} 115 阶竞速标配为 4 件「{suit_def}」。")
+        diagnostics.append(f"当前识别套装为「{scan['active_suit']}」，{meta['full_name']} 120 阶竞速标配为 4 件「{suit_def}」。")
 
     return GraduationReport(
         liupai_key=lp_key,

@@ -227,8 +227,7 @@ async def render_resource_card(
 ) -> Path:
     """绘制 2x 视网膜超清《燕云十六声》体力、心力与不肝日常资源圆环图卡"""
     ensure_dirs()
-    if not game_configs.is_ready():
-        await game_configs.refresh_all()
+    await game_configs.ensure_fresh()
 
     rcfg = reminder_cfg or ReminderConfig()
     xinli_threshold = int(rcfg.xinli_threshold)
