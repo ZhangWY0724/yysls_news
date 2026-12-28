@@ -146,7 +146,7 @@ async def render_graduation_card(
 
     out_path = out_path_override or (RENDERS_DIR / f"grad_{qq_id}.png")
     cache_key = (
-        f"{RENDER_CACHE_VER}|grad_v4|{report.liupai_key}|{qq_id}|{fetched_at:.3f}"
+        f"{RENDER_CACHE_VER}|grad_v5|{report.liupai_key}|{qq_id}|{fetched_at:.3f}"
         if (fetched_at > 0 and out_path_override is None)
         else ""
     )
