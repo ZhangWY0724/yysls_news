@@ -957,7 +957,7 @@ async def render_equip_attr_card(data: dict[str, Any], qq_id: int, fetched_at: f
     """绘制完整战斗属性 + 8 件装备（调律/定音/套装/强化）长图"""
     ensure_dirs()
     out_path = RENDERS_DIR / f"equip_{qq_id}.png"
-    cache_key = f"{RENDER_CACHE_VER}|equip|{qq_id}|{fetched_at:.3f}" if fetched_at > 0 else ""
+    cache_key = f"{RENDER_CACHE_VER}|equip_v2|{qq_id}|{fetched_at:.3f}" if fetched_at > 0 else ""
     if not force:
         cached = _render_cache.get(out_path, cache_key)
         if cached is not None:
@@ -974,8 +974,9 @@ async def render_equip_attr_card(data: dict[str, Any], qq_id: int, fetched_at: f
     slot_lv_map = {str(pair[0]): int(pair[1]) for pair in (data.get("slot2lv") or []) if len(pair) >= 2}
     wear_detail = data.get("wearEquipsDetailed") or {}
 
-    # 仅展示与统计 8 件主战斗装备（不含槽位 9 玦、槽位 21 弓箭）
-    equip_order = ["1", "2", "3", "4", "5", "8", "10", "11"]
+    # 仅展示与统计 8 件主战斗装备（不含槽位 9 玦、槽位 21 弓箭）：
+    # 第1行 主武器/副武器，第2行 环/佩，第3行 冠/甲，第4行 胫甲/腕甲
+    equip_order = ["1", "2", "10", "11", "3", "4", "5", "8"]
     equip_cards_data: list[dict[str, Any]] = []
     urls: set[str] = set()
     av_url = game_configs.get_avatar_url(data.get("roleAvatar"))
