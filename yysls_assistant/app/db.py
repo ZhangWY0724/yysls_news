@@ -370,6 +370,7 @@ class Database:
             cur = conn.execute("DELETE FROM dashen_bindings WHERE qq_id = ?", (qq_id,))
             conn.execute("DELETE FROM role_cache WHERE qq_id = ? AND endpoint LIKE 'ds_%'", (qq_id,))
             self._clear_profile_dashen_locked(conn, qq_id)
+            self._clear_profile_mini_locked(conn, qq_id)
             return cur.rowcount > 0
 
     def clear_dashen_cache(self, qq_id: int | None = None) -> None:
@@ -442,6 +443,32 @@ class Database:
                     except Exception:
                         payload = {}
                 result.append((binding, payload, fetched_at))
+            return result
+
+    def list_latest_dashen_role_snapshots(self) -> list[tuple[DashenBinding, dict[str, Any], float]]:
+        """读取所有网易大神绑定用户本地最近缓存的 ds_role_bundle 快照（不校验 TTL，不触发上游请求）"""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT d.*, c.payload_json, c.fetched_at
+                FROM dashen_bindings d
+                LEFT JOIN role_cache c
+                  ON d.qq_id = c.qq_id AND c.endpoint = 'ds_role_bundle'
+                """
+            ).fetchall()
+            result: list[tuple[DashenBinding, dict[str, Any], float]] = []
+            for r in rows:
+                ds_binding = self._row_to_dashen_binding(r)
+                payload: dict[str, Any] = {}
+                fetched_at = float(r["fetched_at"] or 0.0)
+                if r["payload_json"]:
+                    try:
+                        parsed = json.loads(r["payload_json"])
+                        if isinstance(parsed, dict):
+                            payload = parsed
+                    except Exception:
+                        payload = {}
+                result.append((ds_binding, payload, fetched_at))
             return result
 
     def list_latest_recharge_snapshots(self) -> list[tuple[DashenBinding, dict[str, Any], float]]:
@@ -665,6 +692,18 @@ class Database:
     def list_profile_caches(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT * FROM user_profile_cache").fetchall()
+            return [dict(r) for r in rows]
+
+    def list_dashen_profile_caches(self) -> list[dict[str, Any]]:
+        """仅返回当前有效绑定网易大神的游侠画像，避免老小程序僵尸记录混入五榜。"""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT p.*
+                FROM user_profile_cache p
+                INNER JOIN dashen_bindings d ON p.qq_id = d.qq_id
+                """
+            ).fetchall()
             return [dict(r) for r in rows]
 
 

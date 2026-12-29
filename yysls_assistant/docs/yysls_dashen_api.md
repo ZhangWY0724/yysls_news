@@ -1,20 +1,19 @@
-# 《燕云十六声》网易大神 PVE 战报接口与双源分工文档
+# 《燕云十六声》网易大神全功能接口与 Web 扫码通道文档
 
-> 整理日期：2026-12-14  
-> 适用范围：`yysls_assistant` 网易大神 Web 扫码登录通道（`appKey: h72`）。
+> 更新日期：2026-12-29  
+> 适用范围：`yysls_assistant` 网易大神 Web 扫码登录单一主通道（`appKey: h72`）。
 
 ---
 
-## 一、双数据源严格分工原则
+## 一、单一网易大神主通道架构
 
-本小助手采用**双通道严格隔离**架构，同一 QQ 可独立绑定或同时绑定两套通道，互不混用、互不兜底：
+本小助手现已全面切换为**网易大神 Web 扫码单一通道**（`/扫码绑定` 或 `/绑定`，仅私聊），纯手机 30 秒即可完成授权，无需电脑端抓包工具，涵盖：
+- 角色全景名片、装备与战斗属性、13 流派毕业率、近 30 日造诣趋势、五榜排行（造诣/风华/探索/毕业/累充）
+- 八大区域探索总览（总探索造诣 + 探索分 + 宝箱/蹊跷）、止戈五模式汇总与单模式战绩
+- 百业花名册（含全员鹅力、周活跃度、双武学）与**百业周报**（上周完整 / 本周实时）
+- 侠境/试剑 PVE 秘境战报与私聊累计充值查询
 
-| 通道 | 绑定指令与数据表 | 职责范围 |
-| :--- | :--- | :--- |
-| **微信小程序通道** | `/绑定 <token>` → `bindings` 表（`app/yysls_api.py`） | `/面板` `/装备` `/属性` `/毕业率` `/体力` `/心力` `/鹅` `/探索` `/止戈`（含 5 模式）`/top` `/刷新` 及定时巡检提醒 |
-| **网易大神通道** | `/扫码绑定`（仅私聊）→ `dashen_bindings` 表（`app/dashen_api.py`） | **PVE 秘境战报与累计充值查询**：`/pve` `/侠境` `/试剑`（不带编号默认出记录列表，带编号出单场双 Boss 整场合图、本人输出/治疗剖析、伤害构成、技能明细 Top 8 与全队 5/10 人榜）；`/充值` `/累计充值`（强制仅限私聊、不支持 `@他人`） |
-
-> 若仅扫码绑定了网易大神而未绑定小程序 Token，查询 `/面板` `/装备` `/体力` 等小程序功能仍会提示先绑定小程序，不使用大神数据拼凑不完整面板。
+> 历史微信小程序接口文档（`docs/yysls_role_api.md`、`docs/yysls_zhige_api.md`）及相关源码（`app/yysls_api.py`、`token_tool/` 等）仍完整留存仓库中作为归档参考；心力/体力查询与定时提醒功能已精简下线。
 
 ---
 
@@ -117,3 +116,44 @@
    - 当 `item.status == "finish"` 时，从 `item.handlerResponseList[0].result.message` 去除 HTML 标签并提取金额（如 `367元`）。
 
 > 隐私约束：`/充值`、`/累计充值` 仅限私聊触发，禁止群内查询或 `@他人` 查询，结果按 `ds_recharge` 缓存键遵循全局缓存 TTL（默认 30 分钟，支持附带 `刷新` 参数强制刷新）。
+
+
+---
+
+## 五、全量角色、探索、止戈、百业与周报接口（`datamsapi.ds.163.com/v1/h72roletool/`）
+
+以下 5 个接口均直接复用上文 `getReportToken`（`type: "weekly"` 即可通用），免 Cookie、免 App 动态签名，通用入参：`{"token", "server", "roleId", "uid", "dts"}`。
+
+### 1. 角色全量档案与装备词条：`POST /v1/h72roletool/proxyGameRole`
+- **成功判断**：`success == true` 且 `data` 为对象（无 `code` 字段）。
+- **核心返回字段（`data`）**：
+  - 基础：`base.nickname`、`base.number_id`、`base.level`、`base.school`、`base.create_time`、`base.online_time`、`base.max_xiuwei_kungfu`、`real_attr.XIUWEI_KUNGFU`、`fashion.score`、`achievement.quantity`（成就数）、`club.club_name`、`club.club_id`、`head.role_icon`、`name_card.bg`
+  - 五维：`real_attr.CON`（体）、`real_attr.AGI`（御）、`real_attr.CRI`（敏）、`real_attr.BAS`（势）、`real_attr.STR`（劲）
+  - 备战：`combat_plan.kongfu.kongfu_main/sub`、`combat_plan.xinfa.passive_slots`、`combat_plan.xinfa_info`、`combat_plan.battle_qs`、`combat_plan.battle_qs_level`、`world_equips.slot2lv`
+  - 装备与词条：`combat_plan.wear_equips[slot]`，内含 `No`、`ex.suffix`（套装）、`ex.tone_determin`（定音 ID）、`ex.base_affixes`（5 元组 `[词条ID, 数值, 满值%, 品质, 是否推荐]`，与小程序完全一致）
+  - 探索分：`common_score_data.scores["58".."67"]`（八大区域探索分）
+
+### 2. 战斗面板、探索采集与近 30 日造诣：`POST /v1/h72roletool/roleInfo`
+- **成功判断**：`code == 0`。
+- **核心返回字段（`data`）**：
+  - 战斗面板：`hpMax`、`MIN_W_ATK`、`MAX_W_ATK`、`W_DEF`、`ACR_PROB` / `REAL_ACR_PROB`、`CRI_PROB` / `REAL_CRI_PROB` / `DIRECT_CRI_PROB`、`BASH_PROB` / `REAL_BASH_PROB` / `DIRECT_BASH_PROB`、`MIN/MAX_PRO_ATK_A~E`、`MIN/MAX_ACTIVE_PRO_ATK`
+  - 探索统计：`xiuweiExplore`（总探索造诣）、`chestByRegion[]`（大区宝箱数）、`qiQiaoByRegion[]`（大区蹊跷数）
+  - 造诣成长：`kungFuDayCountRecent30List[]`（近 30 天走势）、`breakLog[]`（突破鹅数里程碑）
+
+### 3. 120 阶面板增伤与穿透推算规范（`app/dashen_adapter.py`）
+- 网易大神接口不含小程序的 `damageIncreaseVo`，通过 8 件主战装备（槽位 `1,2,3,4,5,8,10,11`）调律/定音词条精准推算，已与官方小程序面板实测零误差校准：
+  - **120 阶折算系数**：`DECAY_K_120 = 0.6577`
+  - **外功穿透**：`4 件攻装外穿定音原始和 × 0.6577 + 心法固定外穿`（如 `征人归`、`凝神章` 各 `+5.1`）
+  - **属攻穿透**：按流派取 120 阶满天赋基础值（裂石·威 `42.0`，裂石·钧 / 鸣金·虹 `36.0`，其余流派 `30.0`）
+  - **全武学 / 首领 / 武器 / 奇术增伤**：对应调律词条原始和 × `0.6577`
+
+### 4. 止戈 5 模式赛季战绩：`POST /v1/h72roletool/queryPvp`
+- **返回**：`data` 为 5 元素数组，`type` 映射：`1=论剑`、`2=演武`、`3=争锋`、`5=天下争鸣`、`6=群策`。
+- **单模式字段**：`startTime`、`endTime`、`highestLevel`、`matchNum`、`totalWinRate`、`recentWinRate`、`recentList[]`（近 10 场明细）、`dayCountList[]`（每日最高分曲线）。
+
+### 5. 百业花名册与百业周报（`Origin: https://act8.ds.163.com`）
+- **百业花名册**：`POST /v1/h72roletool/clubInfo`
+  - 返回：`clubId`、`clubName`、`clubNumber`、`clubLevel`、`clubType`、`clubIcon`、`clubNotice.msg`、`memberNum`、`apprenticeNum`、`liveness`、`dailyFund`、`totalFund`、`currentRole`、`roster[]`（含每位成员的 `roleId`、`roleName`、`avatarId`、`post` 中文职位、`gooseNum`、`liveness`、`kongfuMain`、`kongfuSub`）。
+- **百业周报**：`POST /v1/h72roletool/clubWeekReport`
+  - 额外入参：`clubId`、`weekOffset`（`1`=上周完整版，`0`=本周实时版）。
+  - 返回：`weekStartDt`、`weekEndDt`、`totalLiveness`、`totalInstanceCount` / `LastWeek`、`pveParticipants` / `LastWeek`、`activityRank[]`、`topBlackWorkers[]`、`pojunRank[]`、`bossRankList[]`（双 Boss 的 `damageRank` / `healRank` / `injureRank` 及 `currentUser`）。

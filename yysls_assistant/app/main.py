@@ -9,6 +9,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.baiye_renderer import render_baiye_card
+from app.club_report_renderer import render_club_week_report_card
 from app.commands import bind_token_for_qq, handle_onebot_message
 from app.config import (
     BASE_DIR,
@@ -19,12 +21,15 @@ from app.config import (
     config_store,
     ensure_dirs,
 )
+from app.dashen_adapter import build_goose_data_from_bundle
 from app.dashen_api import dashen_api
 from app.dashen_renderer import render_pve_battle_card, render_pve_list_card
 from app.db import db
 from app.game_configs import game_configs
 from app.graduation_renderer import render_graduation_card
+from app.help_renderer import render_help_menu_card
 from app.onebot_client import onebot_client
+from app.profile_cache import sync_from_graduation, warmup_missing_dashen_profiles
 from app.reminder import reminder_scheduler
 from app.renderer import (
     render_equip_attr_card,
@@ -33,6 +38,7 @@ from app.renderer import (
     render_role_card,
 )
 from app.yysls_api import yysls_api
+from app.zhige_renderer import render_dashen_zhige_summary_card
 
 logging.basicConfig(
     level=logging.INFO,
@@ -79,10 +85,12 @@ async def lifespan(_: FastAPI):
             onebot_client.log("WARN", f"[官网字典] 启动初始化失败: {exc}")
 
     onebot_client.start()
-    cfg = config_store.load()
-    if cfg.reminder.enabled:
-        reminder_scheduler.start()
+    # 启动后后台低速错峰补齐存量网易大神用户的五榜缓存（造诣/风华/探索/毕业/累充）
+    warmup_task = asyncio.create_task(warmup_missing_dashen_profiles(), name="ds-profile-warmup")
+    # 已全面切换至网易大神通道，心力/体力定时巡检默认不再启动（保留 app/reminder.py 源码资产）
     yield
+    if not warmup_task.done():
+        warmup_task.cancel()
     await reminder_scheduler.stop()
     await onebot_client.stop()
 
@@ -163,12 +171,7 @@ async def api_update_settings(req: UpdateSettingsReq) -> dict[str, Any]:
     config_store.save(cfg)
     await onebot_client.restart()
 
-    if cfg.reminder.enabled:
-        reminder_scheduler.start()
-    else:
-        await reminder_scheduler.stop()
-
-    onebot_client.log("INFO", "已保存系统配置并应用连接/提醒设置")
+    onebot_client.log("INFO", "已保存系统配置并应用连接与缓存设置")
     return {"ok": True, "config": cfg.model_dump()}
 
 
@@ -335,16 +338,85 @@ async def api_delete_dashen_binding(qq_id: int) -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.post("/api/help-menu/preview")
+async def api_preview_help_menu(force: bool = False) -> dict[str, Any]:
+    cfg = config_store.load()
+    prefix = cfg.onebot.command_prefix or "/"
+    out = render_help_menu_card(prefix, force=force)
+    return {"ok": True, "image_url": f"/renders/{out.name}"}
+
+
 @app.post("/api/dashen/bindings/{qq_id}/preview/{kind}")
 async def api_preview_dashen_binding(
     qq_id: int,
-    kind: Literal["xiajing", "shijian", "latest", "list"],
+    kind: Literal[
+        "role",
+        "equip",
+        "graduation",
+        "explore",
+        "goose",
+        "zhige",
+        "baiye",
+        "club_report",
+        "club_report_cur",
+        "xiajing",
+        "shijian",
+        "latest",
+        "list",
+    ],
     force: bool = False,
 ) -> dict[str, Any]:
     b = db.get_dashen_binding(qq_id)
     if b is None:
         raise HTTPException(status_code=404, detail="未找到该 QQ 的网易大神绑定记录")
     try:
+        if kind in ("role", "equip", "graduation", "explore", "goose"):
+            data, from_cache, ts = await dashen_api.get_role_bundle(b, force_refresh=force)
+            if kind == "equip":
+                out = await render_equip_attr_card(data, qq_id, ts, force=force)
+            elif kind == "graduation":
+                out, report = await render_graduation_card(data, qq_id, ts, force=force)
+                if report is not None:
+                    sync_from_graduation(qq_id, report, ts)
+            elif kind == "explore":
+                out = await render_explore_card(data, None, qq_id, ts, force=force)
+            elif kind == "goose":
+                gdata = build_goose_data_from_bundle(data)
+                out = await render_goose_card(data, gdata, qq_id, ts, force=force)
+            else:
+                out = await render_role_card(data, qq_id, ts, force=force)
+            return {"ok": True, "image_url": f"/renders/{out.name}", "from_cache": from_cache}
+
+        if kind == "zhige":
+            role_data, fc1, ts_r = await dashen_api.get_role_bundle(b, force_refresh=force)
+            pvp_items, fc2, ts_p = await dashen_api.get_pvp_data(b, force_refresh=force)
+            out = await render_dashen_zhige_summary_card(role_data, pvp_items, qq_id, max(ts_r, ts_p), force=force)
+            return {"ok": True, "image_url": f"/renders/{out.name}", "from_cache": fc1 and fc2}
+
+        if kind == "baiye":
+            club_data, from_cache, ts_b = await dashen_api.get_club_info(b, force_refresh=force)
+            out = await render_baiye_card(club_data, qq_id, ts_b, self_role_id=str(b.role_id or ""), force=force)
+            return {"ok": True, "image_url": f"/renders/{out.name}", "from_cache": from_cache}
+
+        if kind in ("club_report", "club_report_cur"):
+            wo = 0 if kind == "club_report_cur" else 1
+            rep_data, club_data, from_cache, ts_w = await dashen_api.get_club_week_report(
+                b, week_offset=wo, force_refresh=force
+            )
+            cur_role = club_data.get("currentRole") if isinstance(club_data.get("currentRole"), dict) else {}
+            self_name = str(cur_role.get("roleName") or b.role_name or "")
+            out = await render_club_week_report_card(
+                rep_data,
+                club_data,
+                qq_id,
+                ts_w,
+                week_offset=wo,
+                self_role_id=str(b.role_id or ""),
+                self_role_name=self_name,
+                force=force,
+            )
+            return {"ok": True, "image_url": f"/renders/{out.name}", "from_cache": from_cache}
+
         list_data, from_cache, ts_l = await dashen_api.get_pve_battle_list(b, force_refresh=force)
         all_records = list_data.get("records") or []
         if kind == "list":

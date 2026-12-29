@@ -8,7 +8,7 @@ from app.game_configs import EQUIP_SLOT_NAMES, game_configs, resolve_liupai_labe
 from app.sheet_eval import CompiledWorkbook, load_compiled_workbook
 
 MODELS_DIR = Path(__file__).resolve().parent / "graduation_models"
-DEFAULT_DECAY_K_120 = 0.6609  # 120 阶面板折算系数（优先按角色装备实值实时反推）
+DEFAULT_DECAY_K_120 = 0.6577  # 120 阶面板折算系数（已与官方小程序面板零误差校准）
 CHENGYIN_CAP = 0.94  # 120 阶调律承音最高满度 94%
 MAIN_EQUIP_SLOTS = ("1", "2", "3", "4", "5", "8", "10", "11")
 ATTACK_EQUIP_SLOTS = ("1", "2", "10", "11")

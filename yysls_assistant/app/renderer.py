@@ -46,7 +46,7 @@ CARD_W = 800
 PAD = 24
 INNER_W = CARD_W - PAD * 2
 RENDER_SCALE = 2  # 2x 视网膜高清超采样（物理宽 1600px），避免 QQ 压图与小字基线失真
-RENDER_CACHE_VER = "2x_v4"  # 渲染样式版本号，升级视觉排版或配置表结构时修改此值即可自动失效旧 PNG 缓存
+RENDER_CACHE_VER = "2x_v5"  # 渲染样式版本号，升级视觉排版或配置表结构时修改此值即可自动失效旧 PNG 缓存
 RENDER_META_FILE = RENDERS_DIR / "_render_meta.json"
 EXPLORE_BG_DIR = BASE_DIR / "assets" / "explore_bg"
 
@@ -572,8 +572,11 @@ async def render_role_card(data: dict[str, Any], qq_id: int, fetched_at: float, 
     fashion_name = str(fashion_info.get("name") or "")
 
     merge1 = data.get("merge1Vo") or {}
+    is_dashen_src = data.get("_source") == "dashen" or not merge1
     xinli_val, xinli_max = int(merge1.get("xinliVal") or 0), int(merge1.get("xinliMaxVal") or 600)
     tili_val, tili_max = int(merge1.get("tiliVal") or 0), int(merge1.get("tiliMaxVal") or 2500)
+    achievement_cnt = int(data.get("achievementCount") or 0)
+    xiuwei_explore = int(data.get("xiuweiExplore") or 0)
 
     # 双武学 + 主副武器
     kf_main = game_configs.get_kongfu(data.get("kongfuMain"))
@@ -695,11 +698,16 @@ async def render_role_card(data: dict[str, Any], qq_id: int, fetched_at: float, 
     draw.rounded_rectangle([(PAD, 16), (PAD + bw_top, 42)], radius=13, fill=(24, 26, 30, 145), outline=(255, 255, 255, 48), width=1)
     draw.text((PAD + 12, 20), brand_txt, font=bf_top, fill=(248, 245, 238))
 
-    # 右上角双资源精致胶囊（贴顶排布，绝不压在背景图中间）
-    res_pills = [
-        (f"体力 {tili_val}/{tili_max}", (235, 201, 130)),
-        (f"心力 {xinli_val}/{xinli_max}", (246, 222, 165)),
-    ]
+    # 右上角精致胶囊（大神源仅保留探索造诣，避免与下方 5 格核心荣誉中的达成成就重复，让背景更通透）
+    if is_dashen_src:
+        res_pills: list[tuple[str, tuple[int, int, int]]] = []
+        if xiuwei_explore > 0:
+            res_pills.append((f"探索造诣 {xiuwei_explore:,}", (246, 222, 165)))
+    else:
+        res_pills = [
+            (f"体力 {tili_val}/{tili_max}", (235, 201, 130)),
+            (f"心力 {xinli_val}/{xinli_max}", (246, 222, 165)),
+        ]
     rx_cursor = CARD_W - PAD
     rf_top = fonts.get(13, bold=True)
     for p_txt, p_col in res_pills:
@@ -763,26 +771,32 @@ async def render_role_card(data: dict[str, Any], qq_id: int, fetched_at: float, 
         draw.text((tx + 9, ty + 3), t, font=tf_tag, fill=fg_c)
         tx += tw_t + 8
 
-    # 2. 核心荣誉四格卡片（玉白宣纸卡，零重复）
+    # 2. 核心荣誉卡片（大神源 5 格含达成成就，小程序源 4 格）
     y = banner_h + 12
     draw.rounded_rectangle([(PAD, y), (CARD_W - PAD, y + stats_h)], radius=14, fill=(*BG_CARD, 255), outline=(*BORDER_LIGHT, 255), width=1)
+    explore_sub = f"探索造诣 {xiuwei_explore:,}" if xiuwei_explore > 0 else "八大区域合计"
     core_stats = [
         (f"{cur_goose:.3f}鹅", "武林造诣", f"最高 {max_goose:.3f}鹅" if max_goose > cur_goose else "当前备战", True),
         (f"{online_h}h", "游戏时长", f"已游历 {cr_day} 天" if cr_day else "累计在线", False),
         (f"{fashion_score:,}", "风华值", f"称号 · {fashion_name}" if fashion_name else "外观风华", False),
-        (f"{total_explore:,}", "总探索度", "八大区域合计", False),
+        (f"{total_explore:,}", "总探索度", explore_sub, False),
     ]
-    stat_w = INNER_W // 4
+    if achievement_cnt > 0:
+        core_stats.append((f"{achievement_cnt:,}", "达成成就", "江湖成就总数", False))
+
+    n_stats = len(core_stats)
+    stat_w = INNER_W / float(n_stats)
+    val_font_size = 21 if n_stats >= 5 else 24
     for i, (val, label, sub, highlight) in enumerate(core_stats):
-        cx = PAD + i * stat_w + stat_w // 2
+        cx = PAD + i * stat_w + stat_w / 2.0
         if i > 0:
             lx = PAD + i * stat_w
             draw.line([(lx, y + 20), (lx, y + stats_h - 20)], fill=(234, 229, 220, 255), width=1)
-        vf = fonts.get(24, bold=True)
+        vf = fonts.get(val_font_size, bold=True)
         lf = fonts.get(13, bold=True)
         sf = fonts.get(12, bold=False)
         draw.text((cx - _tw(label, lf) / 2, y + 14), label, font=lf, fill=TEXT_SUB)
-        draw.text((cx - _tw(val, vf) / 2, y + 36), val, font=vf, fill=TEXT_GOLD_DARK if highlight else TEXT_DARK)
+        draw.text((cx - _tw(val, vf) / 2, y + 38), val, font=vf, fill=TEXT_GOLD_DARK if highlight else TEXT_DARK)
         draw.text((cx - _tw(sub, sf) / 2, y + 70), sub, font=sf, fill=TEXT_MUTED)
 
     # 3. 当前备战 · 双武学卡片（玉白大卡内嵌紧凑左右双卡）
@@ -944,7 +958,7 @@ async def render_role_card(data: dict[str, Any], qq_id: int, fetched_at: float, 
     # 7. 页脚
     y += region_h + 14
     ts_str = datetime.fromtimestamp(fetched_at).strftime("%Y-%m-%d %H:%M") if fetched_at else datetime.now().strftime("%Y-%m-%d %H:%M")
-    foot = f"燕云小助手 · 角色名片 · 同步于 {ts_str}（小程序数据约 1 小时延迟，本地缓存 30 分钟）"
+    foot = f"燕云小助手 · 角色名片 · 同步于 {ts_str}（官方数据约 1 小时延迟，本地缓存 30 分钟）"
     ff = fonts.get(13, bold=False)
     draw.text(((CARD_W - _tw(foot, ff)) / 2, y + 6), foot, font=ff, fill=TEXT_MUTED)
 
@@ -1129,6 +1143,12 @@ async def render_equip_attr_card(data: dict[str, Any], qq_id: int, fetched_at: f
     y += header_h + 14
     draw.rounded_rectangle([(PAD, y), (CARD_W - PAD, y + attr_box_h)], radius=12, fill=(*BG_CARD, 255), outline=(*BORDER_LIGHT, 255), width=1)
     draw.text((PAD + 16, y + 12), "五维与战斗属性面板", font=fonts.get(19, bold=True), fill=TEXT_DARK)
+    if dmg.get("_estimated"):
+        est_s = "穿透/增伤由120阶装备精准推算"
+        ef = fonts.get(12, bold=True)
+        ew = int(_tw(est_s, ef)) + 16
+        draw.rounded_rectangle([(CARD_W - PAD - 16 - ew, y + 13), (CARD_W - PAD - 16, y + 35)], radius=11, fill=(246, 241, 232, 255))
+        draw.text((CARD_W - PAD - 16 - ew + 8, y + 16), est_s, font=ef, fill=TEXT_GOLD_DARK)
 
     # 五维横条（严格对齐官网 equip_prop.txt：CON=体、AGI=御、CRI=敏、BAS=势、STR=劲）
     dims = [
@@ -1273,11 +1293,11 @@ async def render_explore_card(
     fetched_at: float,
     force: bool = False,
 ) -> Path:
-    """绘制 2x 超清《燕云十六声》八大区域斜切官方风景总探索长图（含采集与武林录6项明细）"""
+    """绘制 2x 超清《燕云十六声》八大区域斜切官方风景总探索长图（自动适配网易大神与小程序数据源）"""
     ensure_dirs()
     out_path = RENDERS_DIR / f"explore_{qq_id}.png"
-    has_exp = 1 if explore_data else 0
-    cache_key = f"{RENDER_CACHE_VER}|explore|{qq_id}|{fetched_at:.3f}|{has_exp}" if fetched_at > 0 else ""
+    is_ds_mode = (role_data.get("_source") == "dashen") or (explore_data is None)
+    cache_key = f"{RENDER_CACHE_VER}|explore|{'ds' if is_ds_mode else 'mini'}|{qq_id}|{fetched_at:.3f}" if fetched_at > 0 else ""
     if not force:
         cached = _render_cache.get(out_path, cache_key)
         if cached is not None:
@@ -1288,6 +1308,188 @@ async def render_explore_card(
     role_name = str(role_data.get("roleName") or "无名游侠")
     avatar_url = game_configs.get_avatar_url(role_data.get("roleAvatar"))
     imgs = await _fetch_cached_images({avatar_url} if avatar_url else set())
+
+    # ---------- 网易大神模式：聚焦总探索造诣、八域探索分、宝箱与蹊跷（绝不画无数据的猫戏/妙妙喵/空武林录） ----------
+    if is_ds_mode:
+        chest_map: dict[str, int] = {}
+        for item in role_data.get("chestByRegion") or []:
+            if isinstance(item, dict) and item.get("region") is not None:
+                chest_map[str(item["region"])] = int(item.get("count") or 0)
+        qiqiao_map: dict[str, int] = {}
+        for item in role_data.get("qiQiaoByRegion") or []:
+            if isinstance(item, dict) and item.get("region") is not None:
+                qiqiao_map[str(item["region"])] = int(item.get("count") or 0)
+
+        ds_cards: list[dict[str, Any]] = []
+        tot_score = 0
+        tot_box = 0
+        tot_qq = 0
+        for skey, fr_id, name, accent in REGION_DETAIL_META:
+            reg_code = skey.replace("scores", "")
+            sc = int(role_data.get(skey) or 0)
+            has_box = reg_code in chest_map
+            has_qq = reg_code in qiqiao_map
+            box_v = chest_map.get(reg_code, 0)
+            qq_v = qiqiao_map.get(reg_code, 0)
+            tot_score += sc
+            tot_box += box_v
+            tot_qq += qq_v
+            badge_txt, _ = _region_level_badge(sc)
+            ds_cards.append(
+                {
+                    "fr_id": fr_id,
+                    "name": name,
+                    "score": sc,
+                    "accent": accent,
+                    "badge_text": badge_txt,
+                    "has_box": has_box,
+                    "box": box_v,
+                    "has_qq": has_qq,
+                    "qiqiao": qq_v,
+                }
+            )
+
+        max_sc = max((c["score"] for c in ds_cards), default=1) or 1
+        xiuwei_explore = int(role_data.get("xiuweiExplore") or 0)
+
+        paper_bg = (242, 239, 233)
+        header_h = 86
+        summary_h = 90
+        card_h = 128
+        card_gap = 12
+        list_h = len(ds_cards) * card_h + (len(ds_cards) - 1) * card_gap
+        total_h = PAD + header_h + 14 + summary_h + 16 + 32 + list_h + 48
+
+        surface = _HiDPICanvas(CARD_W, total_h, (*paper_bg, 255))
+        draw = surface.draw
+
+        # 1. 顶部墨金标题栏
+        y = PAD
+        draw.rounded_rectangle([(PAD, y), (CARD_W - PAD, y + header_h)], radius=14, fill=(*BG_INK, 255))
+        av_im = imgs.get(avatar_url)
+        if av_im is not None:
+            surface.paste_fit(av_im, (PAD + 16, y + 15), (56, 56), radius=10)
+        draw.text((PAD + 86, y + 15), f"{role_name} · 江湖探索总览", font=fonts.get(23, bold=True), fill=TEXT_WHITE)
+        draw.text((PAD + 86, y + 50), "八大区域风景总览 · 探索造诣与宝箱蹊跷统计", font=fonts.get(15, bold=False), fill=(185, 189, 198))
+
+        tot_lbl = f"总探索度 {tot_score:,}"
+        tf = fonts.get(17, bold=True)
+        tw_tot = int(_tw(tot_lbl, tf)) + 24
+        draw.rounded_rectangle(
+            [(CARD_W - PAD - 16 - tw_tot, y + 25), (CARD_W - PAD - 16, y + 61)],
+            radius=18,
+            fill=(54, 58, 66, 255),
+            outline=(212, 178, 110, 170),
+            width=1,
+        )
+        draw.text((CARD_W - PAD - 16 - tw_tot + 12, y + 32), tot_lbl, font=tf, fill=TEXT_GOLD)
+
+        # 2. 全图四项核心汇总（真实有效字段，无空项）
+        y += header_h + 14
+        draw.rounded_rectangle([(PAD, y), (CARD_W - PAD, y + summary_h)], radius=14, fill=(*BG_CARD, 255), outline=(*BORDER_LIGHT, 255), width=1)
+        top4 = [
+            ("探索造诣", f"{xiuwei_explore:,}" if xiuwei_explore > 0 else "--", "全图游历造诣"),
+            ("八域总探索分", f"{tot_score:,}", "八大区域合计"),
+            ("累计宝箱", f"{tot_box:,}", "已统计大区合计"),
+            ("累计蹊跷", f"{tot_qq:,}", "见闻奇物采集"),
+        ]
+        col4 = INNER_W // 4
+        for idx, (lbl, val, sub) in enumerate(top4):
+            cx = PAD + idx * col4 + col4 // 2
+            if idx > 0:
+                lx = PAD + idx * col4
+                draw.line([(lx, y + 18), (lx, y + summary_h - 18)], fill=(234, 229, 220, 255), width=1)
+            lf = fonts.get(13, bold=True)
+            vf = fonts.get(23, bold=True)
+            sf = fonts.get(12, bold=False)
+            draw.text((cx - _tw(lbl, lf) / 2, y + 12), lbl, font=lf, fill=TEXT_SUB)
+            draw.text((cx - _tw(val, vf) / 2, y + 34), val, font=vf, fill=TEXT_GOLD_DARK if idx == 0 else TEXT_DARK)
+            draw.text((cx - _tw(sub, sf) / 2, y + 65), sub, font=sf, fill=TEXT_MUTED)
+
+        # 3. 八大区域斜切风景大卡
+        y += summary_h + 16
+        draw.rounded_rectangle([(PAD, y + 3), (PAD + 4, y + 22)], radius=2, fill=(*TEXT_GOLD_DARK, 255))
+        draw.text((PAD + 12, y), "八大区域探索明细", font=fonts.get(19, bold=True), fill=TEXT_DARK)
+        y += 32
+
+        for rc in ds_cards:
+            cx1, cy1 = PAD, y
+            cx2, cy2 = CARD_W - PAD, y + card_h
+            draw.rounded_rectangle([(cx1, cy1), (cx2, cy2)], radius=13, fill=(252, 250, 247, 255), outline=(222, 217, 208, 255), width=1)
+
+            bg_x1 = cx1 + 372
+            bg_img = _load_region_bg(rc["fr_id"])
+            _paste_slanted_region_bg(
+                surface,
+                bg_img,
+                bg_x1,
+                cy1 + 1,
+                cx2 - 1,
+                cy2 - 1,
+                slant=48,
+                radius_tr=12,
+                fallback_rgb=rc["accent"],
+            )
+
+            # 右上角等级称号浮标
+            bf = fonts.get(17, bold=True)
+            btxt = rc["badge_text"]
+            bw = _tw(btxt, bf)
+            bx = cx2 - 16 - bw
+            by = cy1 + 14
+            draw.text((bx + 1, by + 1), btxt, font=bf, fill=(20, 20, 24, 180))
+            draw.text((bx, by), btxt, font=bf, fill=TEXT_WHITE)
+
+            # 左侧内容：区域名 + 探索分 + 进度条 + 宝箱/蹊跷
+            draw.text((cx1 + 20, cy1 + 14), rc["name"], font=fonts.get(23, bold=True), fill=TEXT_DARK)
+            bar_x1 = cx1 + 20
+            bar_x2 = bg_x1 - 10
+            draw.text((bar_x1, cy1 + 52), "探索度", font=fonts.get(14, bold=False), fill=TEXT_SUB)
+            sc_txt = f"{rc['score']:,}"
+            sc_font = fonts.get(18, bold=True)
+            is_gold_bar = rc["score"] >= 9000
+            bar_color = (182, 142, 72) if is_gold_bar else (42, 42, 44)
+            draw.text((bar_x2 - _tw(sc_txt, sc_font), cy1 + 48), sc_txt, font=sc_font, fill=(166, 122, 48) if is_gold_bar else TEXT_DARK)
+
+            bar_y = cy1 + 75
+            draw.rounded_rectangle([(bar_x1, bar_y), (bar_x2, bar_y + 6)], radius=3, fill=(228, 224, 216, 255))
+            ratio = min(1.0, max(0.06, rc["score"] / max(9000.0, float(max_sc))))
+            fill_w = max(12, int((bar_x2 - bar_x1) * ratio))
+            draw.rounded_rectangle([(bar_x1, bar_y), (bar_x1 + fill_w, bar_y + 6)], radius=3, fill=(*bar_color, 255))
+
+            # 底部宝箱 / 蹊跷统计（有采集数据的区域显示紧凑徽章，无采集数据的区域优雅展示说明）
+            if rc["has_box"] or rc["has_qq"]:
+                cur_x = bar_x1
+                cf_lbl = fonts.get(13, bold=False)
+                cf_val = fonts.get(15, bold=True)
+                pairs: list[tuple[str, int]] = []
+                if rc["has_box"]:
+                    pairs.append(("宝箱", rc["box"]))
+                if rc["has_qq"]:
+                    pairs.append(("蹊跷", rc["qiqiao"]))
+                for pi, (plbl, pval) in enumerate(pairs):
+                    if pi > 0:
+                        draw.text((cur_x, cy1 + 95), "·", font=cf_lbl, fill=(186, 180, 170))
+                        cur_x += 14
+                    draw.text((cur_x, cy1 + 95), plbl, font=cf_lbl, fill=TEXT_SUB)
+                    cur_x += int(_tw(plbl, cf_lbl)) + 5
+                    vs = f"{pval:,}"
+                    draw.text((cur_x, cy1 + 93), vs, font=cf_val, fill=TEXT_DARK)
+                    cur_x += int(_tw(vs, cf_val)) + 14
+            else:
+                draw.text((bar_x1, cy1 + 95), "大神暂未开放该区域宝箱/蹊跷细分统计", font=fonts.get(12, bold=False), fill=TEXT_MUTED)
+
+            draw.rounded_rectangle([(cx1, cy1), (cx2, cy2)], radius=13, outline=(220, 214, 204, 255), width=1)
+            y += card_h + card_gap
+
+        ts_str = datetime.fromtimestamp(fetched_at).strftime("%Y-%m-%d %H:%M") if fetched_at else datetime.now().strftime("%Y-%m-%d %H:%M")
+        foot = f"燕云小助手 · 区域探索总览（网易大神） · 同步于 {ts_str}"
+        ff = fonts.get(13, bold=False)
+        draw.text(((CARD_W - _tw(foot, ff)) / 2, total_h - 32), foot, font=ff, fill=TEXT_MUTED)
+
+        surface.save_png(out_path)
+        _render_cache.put(out_path, cache_key)
+        return out_path
 
     region_cards, totals = _build_explore_regions(role_data, explore_data)
 
@@ -1512,7 +1714,7 @@ async def render_goose_card(
 
     raw_list = goose_data.get("dataToolVoList") or []
     points: list[tuple[str, float]] = []
-    for row in raw_list[-10:]:
+    for row in raw_list[-30:]:
         if isinstance(row, dict) and row.get("goose") is not None:
             points.append((str(row.get("date") or ""), int(row.get("goose") or 0) / 10000.0))
 
@@ -1656,22 +1858,33 @@ async def render_goose_card(
             for i in range(len(coords) - 1):
                 draw.line([coords[i], coords[i + 1]], fill=(186, 134, 42, 255), width=3)
 
-        # 节点圆点 + 数值标签 + X 轴日期
+        # 节点圆点 + 智能防重叠数值标签 + X 轴日期
         xf_axis = fonts.get(12, bold=False)
         vf_pt = fonts.get(12, bold=True)
-        for idx, ((d_raw, val), (px, py)) in enumerate(zip(points, coords)):
-            is_last = idx == len(points) - 1
-            r_out = 6 if is_last else 5
-            draw.ellipse([(px - r_out, py - r_out), (px + r_out, py + r_out)], fill=(186, 134, 42, 255))
-            draw.ellipse([(px - 3, py - 3), (px + 3, py + 3)], fill=(255, 255, 255, 255))
+        n_pts = len(points)
+        dense_mode = n_pts > 10
+        x_step = max(1, (n_pts - 1) // 6) if dense_mode else 1
+        max_idx = max(range(n_pts), key=lambda k: points[k][1])
+        min_idx = min(range(n_pts), key=lambda k: points[k][1])
+        last_val_x = -9999.0
+        last_date_x = -9999.0
 
-            # 仅在首尾、极值或数值发生变化时标注，防止连续同值挤在一起
-            show_val = (
-                is_last
-                or idx == 0
-                or abs(val - points[idx - 1][1]) > 0.0005
-            )
-            if show_val:
+        for idx, ((d_raw, val), (px, py)) in enumerate(zip(points, coords)):
+            is_last = idx == n_pts - 1
+            is_key = is_last or idx == 0 or idx == max_idx or idx == min_idx
+            r_out = (5 if is_last else 3) if dense_mode else (6 if is_last else 5)
+            r_in = 2 if dense_mode else 3
+            if not dense_mode or is_key or abs(val - points[idx - 1][1]) > 0.002:
+                draw.ellipse([(px - r_out, py - r_out), (px + r_out, py + r_out)], fill=(186, 134, 42, 255))
+                draw.ellipse([(px - r_in, py - r_in), (px + r_in, py + r_in)], fill=(255, 255, 255, 255))
+
+            # 智能标注数值：首/尾/最高/最低或显著跳变，且确保水平间隔 >= 54px 不重叠
+            if dense_mode:
+                want_val = is_key or (idx > 0 and abs(val - points[idx - 1][1]) >= 0.025)
+            else:
+                want_val = is_last or idx == 0 or abs(val - points[idx - 1][1]) > 0.0005
+
+            if want_val:
                 vs = f"{val:.3f}"
                 vw = _tw(vs, vf_pt)
                 if idx == 0:
@@ -1680,10 +1893,24 @@ async def render_goose_card(
                     vx = px - vw + 8
                 else:
                     vx = px - vw / 2
-                draw.text((vx, py - 27), vs, font=vf_pt, fill=TEXT_GOLD_DARK if is_last else TEXT_DARK)
+                if not is_last and dense_mode and (coords[-1][0] - px < 58):
+                    want_val = False
+                if want_val and (is_last or (vx - last_val_x >= 54)):
+                    draw.text((vx, py - 24), vs, font=vf_pt, fill=TEXT_GOLD_DARK if is_last else TEXT_DARK)
+                    last_val_x = vx
 
-            ds = _fmt_md(d_raw)
-            draw.text((px - _tw(ds, xf_axis) / 2, plot_y2 + 12), ds, font=xf_axis, fill=TEXT_DARK if is_last else TEXT_SUB)
+            # 智能标注 X 轴日期：30 天模式抽稀展示首尾 + 均匀 6~7 个刻度
+            want_date = (not dense_mode) or is_last or idx == 0 or (idx % x_step == 0)
+            if want_date:
+                ds = _fmt_md(d_raw)
+                dw = _tw(ds, xf_axis)
+                dx = px - dw / 2
+                if is_last or (dx - last_date_x >= 46):
+                    # 防止倒数第二个刻度与最后一个刻度重叠
+                    if not is_last and dense_mode and (coords[-1][0] - px < 44):
+                        continue
+                    draw.text((dx, plot_y2 + 12), ds, font=xf_axis, fill=TEXT_DARK if is_last else TEXT_SUB)
+                    last_date_x = dx
 
     # 4. 造诣突破里程碑墙
     if milestones:

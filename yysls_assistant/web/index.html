@@ -451,7 +451,7 @@
               <div class="stat-val" style="font-size:16px;margin-top:8px;" id="statObText">未连接</div>
             </div>
             <div class="stat-box">
-              <div class="stat-label">已绑定玩家（一 QQ 一号）</div>
+              <div class="stat-label">已绑定玩家（网易大神）</div>
               <div class="stat-val" id="statBindCount">0</div>
             </div>
             <div class="stat-box">
@@ -459,8 +459,8 @@
               <div class="stat-val" id="statConfigCount">0 / 14</div>
             </div>
             <div class="stat-box">
-              <div class="stat-label">上次资源巡检</div>
-              <div class="stat-val" style="font-size:15px;margin-top:8px;" id="statLastRun">尚未巡检</div>
+              <div class="stat-label">数据通道模式</div>
+              <div class="stat-val" style="font-size:15px;margin-top:8px;">网易大神直连</div>
             </div>
           </div>
 
@@ -468,39 +468,27 @@
             <div style="display:flex;flex-direction:column;gap:18px;">
               <div class="card" style="margin-bottom:0;">
                 <div class="card-head">
-                  <h3>已绑定角色列表（微信小程序通道）</h3>
-                  <button class="btn btn-ghost btn-sm" onclick="loadBindings()">刷新列表</button>
-                </div>
-                <div id="bindList" class="bind-list"></div>
-              </div>
-
-              <div class="card" style="margin-bottom:0;">
-                <div class="card-head">
                   <div>
-                    <h3>网易大神扫码绑定列表（专用于侠境 / 试剑 PVE 战报）</h3>
-                    <div class="muted" style="margin-top:3px;">玩家私聊机器人发送 <code>/扫码绑定</code> 后自动入库，与上方小程序通道严格隔离、互不干扰。</div>
+                    <h3>已绑定角色列表（网易大神扫码通道）</h3>
+                    <div class="muted" style="margin-top:3px;">玩家私聊机器人发送 <code>/扫码绑定</code> 或 <code>/绑定</code>，手机网易大神 App 扫一扫即可完成绑定。</div>
                   </div>
                   <button class="btn btn-ghost btn-sm" onclick="loadDashenBindings()">刷新列表</button>
                 </div>
                 <div id="dashenBindList" class="bind-list"></div>
               </div>
+              <div id="bindList" style="display:none;"></div>
             </div>
 
             <div style="display:flex;flex-direction:column;gap:18px;">
               <div class="card" style="margin-bottom:0;">
                 <div class="card-head">
-                  <h3>后台手动绑定 / 测试</h3>
+                  <h3>帮助菜单长图预览（持久化缓存）</h3>
+                  <div class="row" style="gap:6px;">
+                    <button class="btn btn-primary btn-sm" onclick="previewHelpMenu(false)">预览菜单图</button>
+                    <button class="btn btn-ghost btn-sm" onclick="previewHelpMenu(true)">重建缓存</button>
+                  </div>
                 </div>
-                <div class="muted" style="margin-bottom:10px;">日常使用时玩家只需私聊机器人发送 <code>/绑定 &lt;token&gt;</code>；此处也支持管理员直接录入 QQ 号和 Token 进行测试预览。</div>
-                <div class="field">
-                  <label for="bindQq">玩家 QQ 号</label>
-                  <input id="bindQq" type="number" placeholder="例如 123456789" />
-                </div>
-                <div class="field">
-                  <label for="bindToken">小程序 access_token</label>
-                  <textarea id="bindToken" rows="3" placeholder="粘贴由 YYSLSTokenHelper.exe 抓取的 access_token"></textarea>
-                </div>
-                <button class="btn btn-primary" onclick="manualBind()">验证并绑定角色</button>
+                <div class="muted">群友发送 <code>/帮助</code> / <code>/菜单</code> 时直接发送 2x 国风长图，磁盘永久缓存、零重复渲染开销。</div>
               </div>
 
               <div class="card" style="margin-bottom:0;">
@@ -508,17 +496,17 @@
                   <h3>机器人快捷指令速查</h3>
                 </div>
                 <div class="cmd-list" id="cmdQuickList">
-                  <div class="cmd-item"><span class="cmd-code">/帮助 /菜单 /指令</span><span class="muted">查看完整指令指南</span></div>
-                  <div class="cmd-item"><span class="cmd-code">/教程 /绑定教程</span><span class="muted">获取 Token 与绑定步骤指南</span></div>
-                  <div class="cmd-item"><span class="cmd-code">/绑定 &lt;token&gt;</span><span class="muted">私聊绑定或换绑角色</span></div>
-                  <div class="cmd-item"><span class="cmd-code">/面板 [@群友]</span><span class="muted">角色名片与备战长图</span></div>
-                  <div class="cmd-item"><span class="cmd-code">/装备 [@群友]</span><span class="muted">战斗属性与 8 件词条统计/明细图</span></div>
-                  <div class="cmd-item"><span class="cmd-code">/体力 /心力 /日常 [@群友]</span><span class="muted">体力、心力与不肝圆环图表</span></div>
-                  <div class="cmd-item"><span class="cmd-code">/鹅 /鹅力 /战力 /探索</span><span class="muted">造诣折线图与八大区域探索图</span></div>
-                  <div class="cmd-item"><span class="cmd-code">/top /排行 /榜单</span><span class="muted">全库武林造诣榜 TOP 10 与我的排名</span></div>
-                  <div class="cmd-item"><span class="cmd-code">/扫码绑定 /大神绑定</span><span class="muted">私聊扫码绑定网易大神（仅侠境/试剑）</span></div>
-                  <div class="cmd-item"><span class="cmd-code">/pve /侠境 /试剑 [编号]</span><span class="muted">默认出副本记录列表，加编号查单场战报</span></div>
-                  <div class="cmd-item"><span class="cmd-code">/开启提醒 [群聊|私聊]</span><span class="muted">配置心力/体力快满提醒</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/帮助 /菜单 /指令</span><span class="muted">发送 2x 国风帮助菜单图</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/扫码绑定 /绑定</span><span class="muted">私聊扫码绑定网易大神角色</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/面板 [@群友]</span><span class="muted">角色全景名片、成就与备战长图</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/装备 /属性 [@群友]</span><span class="muted">战斗属性、120阶推算增伤穿透与词条明细</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/毕业率 /词条 [@群友]</span><span class="muted">全 13 流派毕业率诊断与词条公式参考</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/鹅 /探索 [@群友]</span><span class="muted">近 30 日造诣走势与八域风景探索图</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/top /排行 /榜单</span><span class="muted">造诣/风华/探索/毕业/累充五榜与单榜</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/止戈 /论剑 /争锋...</span><span class="muted">止戈五模式汇总与单模式上分走势</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/百业 /百业周报 [本周]</span><span class="muted">花名册（低活跃标红）与百业周报</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/pve /侠境 /试剑 [编号]</span><span class="muted">副本通关记录列表与单场战报剖析</span></div>
+                  <div class="cmd-item"><span class="cmd-code">/充值 /刷新 /解绑</span><span class="muted">私聊查累计充值、强制刷新与解绑</span></div>
                 </div>
               </div>
             </div>
@@ -819,13 +807,20 @@
         }
 
         const remBadge = document.getElementById("remBadge");
-        remBadge.className = d.reminder_running ? "badge ok" : "badge off";
-        remBadge.textContent = d.reminder_running ? "定时提醒运行中" : "定时提醒已停止";
+        if (remBadge) {
+          remBadge.className = "badge ok";
+          remBadge.textContent = "网易大神单一通道";
+        }
 
-        document.getElementById("navBindCount").textContent = d.binding_count || 0;
-        document.getElementById("statBindCount").textContent = d.binding_count || 0;
-        document.getElementById("statConfigCount").textContent = `${gc.loaded_tables || 0} / ${gc.total_tables || 14}`;
-        document.getElementById("statLastRun").textContent = d.reminder_last_run || "尚未巡检";
+        const dsCnt = d.dashen_binding_count || 0;
+        const navBind = document.getElementById("navBindCount");
+        if (navBind) navBind.textContent = dsCnt;
+        const statBind = document.getElementById("statBindCount");
+        if (statBind) statBind.textContent = dsCnt;
+        const statCfg = document.getElementById("statConfigCount");
+        if (statCfg) statCfg.textContent = `${gc.loaded_tables || 0} / ${gc.total_tables || 14}`;
+        const statLast = document.getElementById("statLastRun");
+        if (statLast) statLast.textContent = d.reminder_last_run || "已停用";
 
         // 字典明细
         document.getElementById("dictUpdated").textContent = `最近同步：${gc.updated_at || "未同步"}`;
@@ -979,35 +974,62 @@
               </div>
             </div>
             <div class="row" style="gap:6px;flex-wrap:wrap;">
-              <button class="btn btn-primary btn-sm" onclick="previewDashenCard(${b.qq_id}, 'xiajing')">侠境战报</button>
-              <button class="btn btn-blue btn-sm" onclick="previewDashenCard(${b.qq_id}, 'shijian')">试剑战报</button>
-              <button class="btn btn-ghost btn-sm" onclick="previewDashenCard(${b.qq_id}, 'list')">记录列表</button>
-              <button class="btn btn-danger btn-sm" onclick="deleteDashenBind(${b.qq_id})">解绑大神</button>
+              <button class="btn btn-primary btn-sm" onclick="previewDashenCard(${b.qq_id}, 'role')">面板</button>
+              <button class="btn btn-blue btn-sm" onclick="previewDashenCard(${b.qq_id}, 'equip')">装备</button>
+              <button class="btn btn-blue btn-sm" onclick="previewDashenCard(${b.qq_id}, 'graduation')">毕业率</button>
+              <button class="btn btn-ghost btn-sm" onclick="previewDashenCard(${b.qq_id}, 'goose')">30日造诣</button>
+              <button class="btn btn-ghost btn-sm" onclick="previewDashenCard(${b.qq_id}, 'explore')">探索</button>
+              <button class="btn btn-ghost btn-sm" onclick="previewDashenCard(${b.qq_id}, 'zhige')">止戈</button>
+              <button class="btn btn-ghost btn-sm" onclick="previewDashenCard(${b.qq_id}, 'baiye')">百业</button>
+              <button class="btn btn-primary btn-sm" onclick="previewDashenCard(${b.qq_id}, 'club_report')">百业周报</button>
+              <button class="btn btn-ghost btn-sm" onclick="previewDashenCard(${b.qq_id}, 'club_report_cur')">本周周报</button>
+              <button class="btn btn-ghost btn-sm" onclick="previewDashenCard(${b.qq_id}, 'xiajing')">侠境</button>
+              <button class="btn btn-ghost btn-sm" onclick="previewDashenCard(${b.qq_id}, 'list')">PVE列表</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteDashenBind(${b.qq_id})">解绑</button>
             </div>
           </div>
         `).join("");
       } catch (e) {}
     }
 
+    async function previewHelpMenu(force = false) {
+      showToast(force ? "正在重建帮助菜单长图缓存..." : "正在加载帮助菜单长图...");
+      try {
+        const res = await api(`/api/help-menu/preview?force=${force ? "true" : "false"}`, { method: "POST" });
+        openModal("燕云十六声小助手 · 帮助菜单长图", res.image_url + "?t=" + Date.now());
+      } catch (e) {
+        showToast("预览失败: " + e.message);
+      }
+    }
+
     async function previewDashenCard(qq, kind) {
       const labels = {
+        role: ["正在绘制角色名片长图...", `QQ ${qq} · 角色全景名片`],
+        equip: ["正在绘制装备与战斗属性长图...", `QQ ${qq} · 装备与战斗属性`],
+        graduation: ["正在计算流派毕业率并绘制长图...", `QQ ${qq} · 流派属性毕业率`],
+        goose: ["正在绘制近 30 日造诣走势长图...", `QQ ${qq} · 近 30 日武林造诣`],
+        explore: ["正在绘制八大区域探索长图...", `QQ ${qq} · 江湖探索总览`],
+        zhige: ["正在绘制止戈五模式汇总长图...", `QQ ${qq} · 止戈五模式汇总`],
+        baiye: ["正在绘制百业花名册长图...", `QQ ${qq} · 百业花名册`],
+        club_report: ["正在绘制上周百业周报长图...", `QQ ${qq} · 百业周报（上周完整）`],
+        club_report_cur: ["正在绘制本周实时百业周报长图...", `QQ ${qq} · 百业周报（本周实时）`],
         xiajing: ["正在绘制最新单场侠境双Boss整场战报...", `QQ ${qq} · 侠境整场战报`],
         shijian: ["正在绘制最新试剑战报长图...", `QQ ${qq} · 试剑战报`],
         latest: ["正在绘制最新 PVE 秘境战报...", `QQ ${qq} · 最新秘境战报`],
         list: ["正在绘制 PVE 秘境通关记录列表...", `QQ ${qq} · 秘境通关记录`],
       };
-      const [toastMsg, title] = labels[kind] || labels.xiajing;
+      const [toastMsg, title] = labels[kind] || labels.role;
       showToast(toastMsg);
       try {
         const res = await api(`/api/dashen/bindings/${qq}/preview/${kind}`, { method: "POST" });
-        openModal(title, res.image_url);
+        openModal(title, res.image_url + "?t=" + Date.now());
       } catch (e) {
         showToast("生成失败: " + e.message);
       }
     }
 
     async function deleteDashenBind(qq) {
-      if (!confirm(`确定解除 QQ ${qq} 的网易大神扫码绑定吗？（不影响小程序绑定）`)) return;
+      if (!confirm(`确定解除 QQ ${qq} 的网易大神扫码绑定吗？`)) return;
       await api(`/api/dashen/bindings/${qq}`, { method: "DELETE" });
       showToast("已解除网易大神绑定");
       await loadStatus();

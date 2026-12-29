@@ -18,7 +18,6 @@ from app.renderer import (
     BG_SUB,
     BORDER_DARK,
     BORDER_LIGHT,
-    TEXT_BLUE,
     TEXT_DARK,
     TEXT_GOLD,
     TEXT_GOLD_DARK,
@@ -34,23 +33,14 @@ from app.renderer import (
     fonts,
 )
 
-BAIYE_RENDER_VER = "baiye_2x_v5"
+BAIYE_RENDER_VER = "baiye_2x_v6_ds"
 BAIYE_W = 880
 BAIYE_PAD = 24
 BAIYE_INNER_W = BAIYE_W - BAIYE_PAD * 2
 BAIYE_MAX_CAPACITY = 100
 BAIYE_FORMAL_CAP = 80
 BAIYE_APPRENTICE_CAP = 20
-
-# 已确认的系统职位 ID 名称（未知 ID 如 9 不做猜测）
-KNOWN_POST_NAMES: dict[int, str] = {
-    1: "社长",
-    2: "副社长",
-    3: "社众",
-    4: "学徒",
-    5: "指挥",
-    7: "半步演员",
-}
+LOW_LIVENESS_THRESHOLD = 1000  # 低于 1000 活跃度标红提醒
 
 # 职位徽章视觉风格：(背景 RGB, 文字 RGB, 边框 RGB)
 POST_BADGE_STYLES: dict[str, tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]] = {
@@ -63,68 +53,46 @@ POST_BADGE_STYLES: dict[str, tuple[tuple[int, int, int], tuple[int, int, int], t
     "社众": ((240, 238, 232), (126, 124, 118), (222, 218, 210)),
 }
 
-ONLINE_GREEN = (44, 168, 96)
-OFFLINE_DOT = (206, 204, 198)
 SELF_ROW_BG = (254, 247, 228)
 SELF_ROW_ACCENT = (196, 146, 48)
 
 
-def _resolve_member_post(member: dict[str, Any]) -> tuple[str, str]:
-    """
-    解析成员展示职位，返回 (职位文字, 样式键)。
-    优先级：1(社长) > 2(副社长) > 5(指挥) > 自定义职位(10000+) > 7(半步演员) > 4(学徒) > 3(社众)。
-    对未知系统职位 ID（如 9）直接跳过不乱标。
-    """
-    raw_posts = member.get("post") or []
-    post_ids: list[int] = []
-    for p in raw_posts:
-        try:
-            post_ids.append(int(p))
-        except (TypeError, ValueError):
-            pass
-
-    custom_map_raw = member.get("customPosts") or {}
-    custom_map: dict[int, str] = {}
-    if isinstance(custom_map_raw, dict):
-        for k, v in custom_map_raw.items():
-            v_str = str(v or "").strip()
-            if not v_str:
-                continue
-            try:
-                custom_map[int(k)] = v_str
-            except (TypeError, ValueError):
-                pass
-
-    if 1 in post_ids:
-        return "社长", "社长"
-    if 2 in post_ids:
-        return "副社长", "副社长"
-    if 5 in post_ids:
-        return "指挥", "指挥"
-
-    for pid in post_ids:
-        if pid in custom_map:
-            return custom_map[pid], "自定义"
-    if custom_map:
-        first_name = next(iter(custom_map.values()))
-        return first_name, "自定义"
-
-    if 7 in post_ids:
-        return "半步演员", "半步演员"
-    if 4 in post_ids:
-        return "学徒", "学徒"
-    if 3 in post_ids:
-        return "社众", "社众"
-    return "", ""
+def _parse_int(val: Any, default: int = 0) -> int:
+    try:
+        if val is None or val == "":
+            return default
+        return int(float(val))
+    except (TypeError, ValueError):
+        return default
 
 
-def _resolve_member_liupai_short(member: dict[str, Any]) -> str:
-    """将成员主副武学 ID 解析为简洁流派标签（如 虹、影、虹/影）"""
-    kf = member.get("kongfu") or {}
-    if not isinstance(kf, dict):
-        return "-"
-    main_info = game_configs.get_kongfu(kf.get("kongfuMain"))
-    sub_info = game_configs.get_kongfu(kf.get("kongfuSub"))
+def _fmt_wan(val: int) -> str:
+    if val >= 10000:
+        return f"{val / 10000.0:.1f}万"
+    return f"{val:,}"
+
+
+# 正副管理称呼集合（兼容不同百业类型：社长/社主/阁主/堂主/帮主/盟主/寨主等）
+PRESIDENT_TITLES = ("社长", "社主", "阁主", "堂主", "帮主", "盟主", "寨主")
+DEPUTY_TITLES = ("副社长", "副社主", "副阁主", "副堂主", "副帮主", "副盟主", "副寨主")
+
+
+def _resolve_post_style(post_name: str) -> tuple[str, str]:
+    p = str(post_name or "").strip()
+    if not p:
+        return "", ""
+    if p in PRESIDENT_TITLES:
+        return p, "社长"
+    if p in DEPUTY_TITLES:
+        return p, "副社长"
+    if p in POST_BADGE_STYLES:
+        return p, p
+    return p, "自定义"
+
+
+def _resolve_liupai_short_from_ids(main_id: Any, sub_id: Any) -> str:
+    main_info = game_configs.get_kongfu(main_id)
+    sub_info = game_configs.get_kongfu(sub_id)
     m_lp = str(main_info.get("liupai_name") or "").strip()
     s_lp = str(sub_info.get("liupai_name") or "").strip()
     if m_lp and s_lp:
@@ -132,42 +100,148 @@ def _resolve_member_liupai_short(member: dict[str, Any]) -> str:
     return m_lp or s_lp or "-"
 
 
-def _resolve_member_liupai_full(member: dict[str, Any]) -> str:
-    """解析成员较完整的武学/流派描述（用于社长/副社长卡片）"""
-    kf = member.get("kongfu") or {}
-    if not isinstance(kf, dict):
-        return ""
-    main_info = game_configs.get_kongfu(kf.get("kongfuMain"))
-    sub_info = game_configs.get_kongfu(kf.get("kongfuSub"))
-    m_name = str(main_info.get("name") or "").strip()
-    s_name = str(sub_info.get("name") or "").strip()
-    m_lp = str(main_info.get("liupai_name") or "").strip()
-    s_lp = str(sub_info.get("liupai_name") or "").strip()
-    if m_lp and s_lp:
-        lp = m_lp if m_lp == s_lp else f"{m_lp}/{s_lp}"
+def _normalize_club_data(raw: dict[str, Any]) -> dict[str, Any]:
+    """统一标准化网易大神 clubInfo 数据结构（同时兼容旧小程序数据）。"""
+    is_ds = isinstance(raw.get("roster"), list)
+    club_name = str(raw.get("clubName") or "未知百业").strip()
+    club_number = str(raw.get("clubNumber") or raw.get("clubNumberId") or "-").strip()
+    club_level = _parse_int(raw.get("clubLevel") if is_ds else raw.get("level"), 0)
+    club_type = str(raw.get("clubType") or "").strip()
+    total_fund = _parse_int(raw.get("totalFund"), 0)
+    daily_fund = _parse_int(raw.get("dailyFund"), 0)
+    club_liveness = _parse_int(raw.get("liveness"), 0)
+    club_fame = _parse_int(raw.get("fame"), 0)
+
+    icon_info = raw.get("clubIcon") or raw.get("iconInfo") or {}
+    flag_text = str(icon_info.get("text") or (club_name[0] if club_name else "业")).strip()[:2]
+
+    notice_obj = raw.get("clubNotice") if isinstance(raw.get("clubNotice"), dict) else {}
+    notice_msg = str(notice_obj.get("msg") or "").strip()
+
+    members: list[dict[str, Any]] = []
+    if is_ds:
+        for item in raw.get("roster") or []:
+            if not isinstance(item, dict):
+                continue
+            post_str = str(item.get("post") or "").strip()
+            members.append(
+                {
+                    "roleId": str(item.get("roleId") or ""),
+                    "nickname": str(item.get("roleName") or "无名游侠"),
+                    "avatarId": item.get("avatarId"),
+                    "post": post_str,
+                    "is_apprentice": post_str == "学徒",
+                    "kf": _parse_int(item.get("gooseNum"), 0),
+                    "liveness": _parse_int(item.get("liveness"), 0),
+                    "kongfuMain": item.get("kongfuMain"),
+                    "kongfuSub": item.get("kongfuSub"),
+                }
+            )
     else:
-        lp = m_lp or s_lp
-    if lp and m_name:
-        return f"{lp} · {m_name}" + (f"/{s_name}" if s_name and s_name != m_name else "")
-    return lp or m_name or ""
+        for item in raw.get("memberList") or []:
+            if not isinstance(item, dict):
+                continue
+            raw_posts = item.get("post") or []
+            pids = {_parse_int(x) for x in raw_posts}
+            custom_map = item.get("customPosts") if isinstance(item.get("customPosts"), dict) else {}
+            if 1 in pids:
+                post_str = "社长"
+            elif 2 in pids:
+                post_str = "副社长"
+            elif 5 in pids:
+                post_str = "指挥"
+            elif custom_map:
+                post_str = str(next(iter(custom_map.values())) or "")
+            elif 4 in pids:
+                post_str = "学徒"
+            else:
+                post_str = "社众"
+            kf_obj = item.get("kongfu") if isinstance(item.get("kongfu"), dict) else {}
+            members.append(
+                {
+                    "roleId": str(item.get("roleId") or ""),
+                    "nickname": str(item.get("nickname") or "无名游侠"),
+                    "avatarId": item.get("roleIcon"),
+                    "post": post_str,
+                    "is_apprentice": (4 in pids),
+                    "kf": _parse_int(item.get("maxXiuweiKungfu"), 0),
+                    "liveness": _parse_int(item.get("liveness"), 0),
+                    "kongfuMain": kf_obj.get("kongfuMain"),
+                    "kongfuSub": kf_obj.get("kongfuSub"),
+                }
+            )
+
+    # 严格按本周活跃度降序排序（同活跃度按造诣降序）
+    members.sort(key=lambda m: (m["liveness"], m["kf"]), reverse=True)
+
+    apprentice_cnt = _parse_int(raw.get("apprenticeNum"), sum(1 for m in members if m["is_apprentice"]))
+    member_num = _parse_int(raw.get("memberNum"), len(members)) or len(members)
+    formal_cnt = max(0, member_num - apprentice_cnt)
+
+    # 社长/社主 与 副社长/副社主 列表
+    leaders: list[dict[str, Any]] = []
+    for group_titles, style_key in ((PRESIDENT_TITLES, "社长"), (DEPUTY_TITLES, "副社长")):
+        for m in members:
+            if m["post"] in group_titles:
+                leaders.append(
+                    {
+                        "title": m["post"],
+                        "style_key": style_key,
+                        "role_id": m["roleId"],
+                        "nickname": m["nickname"],
+                        "avatar_url": game_configs.get_avatar_url(m["avatarId"]),
+                        "kf": m["kf"],
+                        "liveness": m["liveness"],
+                        "liupai_short": _resolve_liupai_short_from_ids(m["kongfuMain"], m["kongfuSub"]),
+                    }
+                )
+
+    return {
+        "clubId": str(raw.get("clubId") or ""),
+        "clubName": club_name,
+        "clubNumber": club_number,
+        "clubLevel": club_level,
+        "clubType": club_type,
+        "totalFund": total_fund,
+        "dailyFund": daily_fund,
+        "clubLiveness": club_liveness,
+        "clubFame": club_fame,
+        "flagText": flag_text,
+        "noticeMsg": notice_msg,
+        "memberNum": member_num,
+        "formalCnt": formal_cnt,
+        "apprenticeCnt": apprentice_cnt,
+        "members": members,
+        "leaders": leaders,
+    }
 
 
-def _parse_int(val: Any, default: int = 0) -> int:
-    try:
-        return int(val)
-    except (TypeError, ValueError):
-        return default
+def _wrap_text(text: str, font: Any, max_w: int, max_lines: int = 2) -> list[str]:
+    clean = " ".join(str(text or "").split())
+    if not clean:
+        return []
+    lines: list[str] = []
+    cur = ""
+    for ch in clean:
+        cand = cur + ch
+        if _tw(cand, font) <= max_w:
+            cur = cand
+        else:
+            lines.append(cur)
+            cur = ch
+            if len(lines) >= max_lines - 1:
+                break
+    if cur:
+        rest_start = sum(len(l) for l in lines)
+        rem = clean[rest_start:]
+        lines.append(_trunc(rem, font, max_w))
+    return lines[:max_lines]
 
 
-def _build_cache_key(
-    baiye_data: dict[str, Any],
-    self_role_id: str,
-    fetched_ts: float,
-) -> str:
+def _build_cache_key(norm: dict[str, Any], self_role_id: str, fetched_ts: float) -> str:
     raw = (
-        f"{BAIYE_RENDER_VER}|{baiye_data.get('clubId')}|{baiye_data.get('fame')}|"
-        f"{baiye_data.get('memberNum')}|{len(baiye_data.get('memberList') or [])}|"
-        f"{self_role_id}|{int(fetched_ts)}"
+        f"{BAIYE_RENDER_VER}|{norm['clubId']}|{norm['clubLiveness']}|"
+        f"{norm['memberNum']}|{len(norm['members'])}|{self_role_id}|{int(fetched_ts)}"
     )
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
@@ -180,103 +254,48 @@ async def render_baiye_card(
     self_role_id: str = "",
     force: bool = False,
 ) -> Path:
-    """渲染百业基本信息、社长/副社长与全部成员名单长图（2x 高清古风水墨风）"""
+    """渲染网易大神百业基本信息、公告、社长/副社长与全员花名册（按活跃度排序，低活跃标红）"""
     ensure_dirs()
     await game_configs.ensure_fresh()
 
+    norm = _normalize_club_data(baiye_data)
     out_path = RENDERS_DIR / f"baiye_{qq_id}.png"
-    cache_key = _build_cache_key(baiye_data, self_role_id, fetched_ts)
+    cache_key = _build_cache_key(norm, self_role_id, fetched_ts)
     if not force:
         cached = _render_cache.get(out_path, cache_key)
         if cached is not None:
             return cached
 
-    # 1. 提取核心数据
-    club_name = str(baiye_data.get("clubName") or "未知百业").strip()
-    club_number_id = str(baiye_data.get("clubNumberId") or "-").strip()
-    club_level = _parse_int(baiye_data.get("level"), 0)
-    club_fame = _parse_int(baiye_data.get("fame"), 0)
-    icon_info = baiye_data.get("iconInfo") or {}
-    flag_text = str(icon_info.get("text") or (club_name[0] if club_name else "业")).strip()[:2]
-
-    members_raw = baiye_data.get("memberList") or []
-    members: list[dict[str, Any]] = [m for m in members_raw if isinstance(m, dict)]
-    # 全员统一按本周活跃度降序排序（同活跃度按造诣降序）
-    members.sort(
-        key=lambda m: (
-            _parse_int(m.get("liveness")),
-            _parse_int(m.get("maxXiuweiKungfu")),
-        ),
-        reverse=True,
-    )
-    member_num = _parse_int(baiye_data.get("memberNum"), len(members)) or len(members)
-    member_by_id: dict[str, dict[str, Any]] = {
-        str(m.get("roleId") or ""): m for m in members if m.get("roleId")
-    }
-
-    online_cnt = sum(1 for m in members if _parse_int(m.get("isOnline")) == 1)
-    # 人员分布统计：post 含 4 为学徒，其余（含社长/副社长/指挥/自定义称号/普通社众）均属正式成员
-    apprentice_cnt = 0
-    pure_member_cnt = 0
-    titled_member_cnt = 0
-    for m in members:
-        raw_posts = m.get("post") or []
-        pids: set[int] = set()
-        for p in raw_posts:
-            try:
-                pids.add(int(p))
-            except (TypeError, ValueError):
-                pass
-        if 4 in pids:
-            apprentice_cnt += 1
-        elif pids == {3} and not (m.get("customPosts") or {}):
-            pure_member_cnt += 1
-        else:
-            titled_member_cnt += 1
-    formal_cnt = pure_member_cnt + titled_member_cnt
+    members = norm["members"]
+    leaders = norm["leaders"]
+    member_num = norm["memberNum"]
+    formal_cnt = norm["formalCnt"]
+    apprentice_cnt = norm["apprenticeCnt"]
     vacant_cnt = max(0, BAIYE_MAX_CAPACITY - member_num)
 
-    kf_vals = [_parse_int(m.get("maxXiuweiKungfu")) for m in members if _parse_int(m.get("maxXiuweiKungfu")) > 0]
+    kf_vals = [m["kf"] for m in members if m["kf"] > 0]
     avg_kf = int(round(sum(kf_vals) / len(kf_vals))) if kf_vals else 0
     max_kf = max(kf_vals) if kf_vals else 0
-    live_vals = [_parse_int(m.get("liveness")) for m in members]
-    total_live = sum(live_vals)
-    avg_live = int(round(total_live / len(members))) if members else 0
 
-    # 社长与副社长列表（并从 memberList 关联补全造诣、活跃、流派、在线状态）
-    leaders: list[dict[str, Any]] = []
-    for role_label, key in (("社长", "presidentInformationList"), ("副社长", "deputyPresidentInformationList")):
-        for item in (baiye_data.get(key) or []):
-            if not isinstance(item, dict):
-                continue
-            rid = str(item.get("roleId") or "")
-            m_ref = member_by_id.get(rid) or {}
-            icon_id = item.get("roleIcon") or m_ref.get("roleIcon")
-            avatar_url = game_configs.get_avatar_url(icon_id)
-            leaders.append(
-                {
-                    "title": role_label,
-                    "role_id": rid,
-                    "nickname": str(item.get("nickname") or m_ref.get("nickname") or "无名游侠"),
-                    "level": _parse_int(item.get("level") or m_ref.get("level"), 0),
-                    "avatar_url": avatar_url,
-                    "is_online": _parse_int(m_ref.get("isOnline")) == 1,
-                    "kf": _parse_int(m_ref.get("maxXiuweiKungfu")),
-                    "liveness": _parse_int(m_ref.get("liveness")),
-                    "liupai_short": _resolve_member_liupai_short(m_ref) if m_ref else "-",
-                    "custom_post": next(iter((m_ref.get("customPosts") or {}).values()), "")
-                    if isinstance(m_ref.get("customPosts"), dict)
-                    else "",
-                }
-            )
+    live_vals = [m["liveness"] for m in members]
+    sum_live = sum(live_vals)
+    total_live = norm["clubLiveness"] or sum_live
+    avg_live = int(round(sum_live / len(members))) if members else 0
+    low_live_cnt = sum(1 for v in live_vals if v < LOW_LIVENESS_THRESHOLD)
+    ok_live_cnt = len(members) - low_live_cnt
 
-    # 并发拉取社长/副社长头像（通常 2~4 张，命中本地缓存几乎 0 耗时）
+    # 并发拉取社长/副社长头像
     avatar_urls = {ld["avatar_url"] for ld in leaders if ld["avatar_url"]}
     images_map: dict[str, Image.Image] = await _fetch_cached_images(avatar_urls) if avatar_urls else {}
 
-    # 2. 动态计算整体画布高度
+    # 百业公告折行
+    f_notice = fonts.get(12)
+    notice_lines = _wrap_text(norm["noticeMsg"], f_notice, BAIYE_INNER_W - 86, max_lines=2) if norm["noticeMsg"] else []
+    notice_h = (22 + len(notice_lines) * 19) if notice_lines else 0
+
+    # 动态画布高度
     header_h = 228
-    sec_gap = 18
+    sec_gap = 16
     sec_title_h = 28
 
     leader_cols = 2
@@ -300,13 +319,13 @@ async def render_baiye_card(
     total_h = (
         BAIYE_PAD
         + header_h
+        + (12 + notice_h if notice_h else 0)
         + (sec_gap + leader_block_h if leader_block_h else 0)
         + sec_gap
         + member_block_h
         + footer_h
     )
 
-    # 3. 绘制画布
     surface = _HiDPICanvas(BAIYE_W, total_h, (*BG_PAPER, 255))
     d = surface.draw
 
@@ -316,43 +335,48 @@ async def render_baiye_card(
 
     # ==================== 板块一：顶部百业基本信息墨卷头卡 ====================
     d.rounded_rectangle([(x0, y), (x1, y + header_h)], radius=14, fill=BG_INK, outline=BORDER_DARK, width=1)
-    # 顶部细鎏金装饰线
     d.line([(x0 + 18, y + 1), (x1 - 18, y + 1)], fill=(196, 156, 82), width=2)
 
-    # 左侧百业旗帜印章
+    # 百业旗帜印章
     fx, fy, fw, fh = x0 + 20, y + 18, 68, 68
     d.rounded_rectangle([(fx, fy), (fx + fw, fy + fh)], radius=12, fill=(138, 42, 38), outline=(222, 182, 108), width=2)
     d.rounded_rectangle([(fx + 4, fy + 4), (fx + fw - 4, fy + fh - 4)], radius=8, outline=(196, 148, 76), width=1)
+    flag_text = norm["flagText"]
     f_flag = fonts.get(30 if len(flag_text) == 1 else 22, bold=True)
     ftw = _tw(flag_text, f_flag)
     d.text((fx + (fw - ftw) / 2, fy + (fh - (34 if len(flag_text) == 1 else 26)) / 2 - 2), flag_text, font=f_flag, fill=(252, 236, 198))
 
-    # 百业名称 + 等级胶囊
+    # 百业名称 + 等级 + 类型胶囊
     tx = fx + fw + 18
     f_title = fonts.get(25, bold=True)
-    name_disp = _trunc(club_name, f_title, 420)
+    name_disp = _trunc(norm["clubName"], f_title, 390)
     d.text((tx, y + 18), name_disp, font=f_title, fill=TEXT_WHITE)
-    name_w = _tw(name_disp, f_title)
+    cur_lx = tx + _tw(name_disp, f_title) + 10
 
-    if club_level > 0:
-        lv_txt = f"Lv.{club_level}"
-        f_lv = fonts.get(12, bold=True)
+    f_lv = fonts.get(12, bold=True)
+    if norm["clubLevel"] > 0:
+        lv_txt = f"Lv.{norm['clubLevel']}"
         lv_w = _tw(lv_txt, f_lv) + 16
-        lx = tx + name_w + 12
-        ly = y + 25
-        d.rounded_rectangle([(lx, ly), (lx + lv_w, ly + 22)], radius=11, fill=(76, 62, 36), outline=TEXT_GOLD, width=1)
-        d.text((lx + 8, ly + 3), lv_txt, font=f_lv, fill=TEXT_GOLD)
+        d.rounded_rectangle([(cur_lx, y + 25), (cur_lx + lv_w, y + 47)], radius=11, fill=(76, 62, 36), outline=TEXT_GOLD, width=1)
+        d.text((cur_lx + 8, y + 28), lv_txt, font=f_lv, fill=TEXT_GOLD)
+        cur_lx += lv_w + 8
 
-    # 次行：编号 + 在线人数
+    if norm["clubType"]:
+        tp_w = _tw(norm["clubType"], f_lv) + 16
+        d.rounded_rectangle([(cur_lx, y + 25), (cur_lx + tp_w, y + 47)], radius=11, fill=(52, 58, 68), outline=(120, 128, 142), width=1)
+        d.text((cur_lx + 8, y + 28), norm["clubType"], font=f_lv, fill=(224, 228, 236))
+
+    # 次行：编号 + 百业资金（替代原在线绿点）
     f_sub = fonts.get(13)
-    meta_y = y + 58
-    id_txt = f"百业编号：{club_number_id}"
-    d.text((tx, meta_y), id_txt, font=f_sub, fill=(186, 188, 194))
-    dot_x = tx + _tw(id_txt, f_sub) + 18
-    d.ellipse([(dot_x, meta_y + 5), (dot_x + 8, meta_y + 13)], fill=ONLINE_GREEN if online_cnt > 0 else (130, 134, 142))
-    d.text((dot_x + 13, meta_y), f"当前在线 {online_cnt} / {member_num} 人", font=f_sub, fill=(176, 224, 194) if online_cnt > 0 else (166, 170, 178))
+    meta_parts = [f"百业编号：{norm['clubNumber']}"]
+    if norm["totalFund"] > 0:
+        fund_s = f"总资金 {_fmt_wan(norm['totalFund'])}"
+        if norm["dailyFund"] > 0:
+            fund_s += f"（日 +{_fmt_wan(norm['dailyFund'])}）"
+        meta_parts.append(fund_s)
+    d.text((tx, y + 58), "   ·   ".join(meta_parts), font=f_sub, fill=(192, 196, 204))
 
-    # 右上角印章文字
+    # 右上角印章文字 + 同步时间
     f_tag = fonts.get(12, bold=True)
     stamp_txt = "燕云百业录"
     sw = _tw(stamp_txt, f_tag) + 18
@@ -373,26 +397,26 @@ async def render_baiye_card(
     cap_label = f"{member_num} / {BAIYE_MAX_CAPACITY}" if member_num <= BAIYE_MAX_CAPACITY else f"{member_num} 人"
     vacant_label = f"空位 {vacant_cnt}" if vacant_cnt > 0 else "已满员"
     stats = [
-        ("百业声望", f"{club_fame:,}", "繁荣度"),
-        ("百业成员", cap_label, vacant_label),
-        ("平均造诣", f"{avg_kf:,}" if avg_kf else "-", f"最高 {max_kf:,}" if max_kf else "-"),
-        ("本周总活跃", f"{total_live:,}", f"人均 {avg_live:,}"),
+        ("本周总活跃", f"{total_live:,}", f"人均 {avg_live:,}", TEXT_GOLD),
+        ("百业成员", cap_label, vacant_label, TEXT_WHITE),
+        ("平均造诣", f"{avg_kf / 10000.0:.3f}鹅" if avg_kf else "-", f"最高 {max_kf / 10000.0:.3f}鹅" if max_kf else "-", TEXT_GOLD),
+        ("活跃达标 (≥1000)", f"{ok_live_cnt} / {len(members)}", f"未达标 {low_live_cnt} 人", (236, 134, 126) if low_live_cnt > 0 else (142, 214, 168)),
     ]
     cell_w = (stat_x2 - stat_x1) / len(stats)
     f_sk = fonts.get(11)
     f_sv = fonts.get(18, bold=True)
     f_ss = fonts.get(11)
-    for idx, (k_lbl, v_txt, sub_txt) in enumerate(stats):
+    for idx, (k_lbl, v_txt, sub_txt, v_col) in enumerate(stats):
         cx1 = stat_x1 + idx * cell_w
         if idx > 0:
             d.line([(cx1, stat_y1 + 12), (cx1, stat_y2 - 12)], fill=(66, 70, 78), width=1)
         pad_l = cx1 + 16
         d.text((pad_l, stat_y1 + 8), k_lbl, font=f_sk, fill=(164, 168, 176))
-        d.text((pad_l, stat_y1 + 25), v_txt, font=f_sv, fill=TEXT_GOLD if idx in (0, 2) else TEXT_WHITE)
+        d.text((pad_l, stat_y1 + 26), v_txt, font=f_sv, fill=v_col)
         sub_w = _tw(sub_txt, f_ss)
-        d.text((cx1 + cell_w - 14 - sub_w, stat_y1 + 43), sub_txt, font=f_ss, fill=(142, 146, 156))
+        d.text((cx1 + cell_w - 14 - sub_w, stat_y1 + 44), sub_txt, font=f_ss, fill=(142, 146, 156))
 
-    # 人员分布图例 + 100人容量进度条（社众/正式成员 + 学徒 + 空位）
+    # 人员分布图例 + 100 人容量进度条
     dist_y = stat_y2 + 10
     f_dl = fonts.get(11, bold=True)
     f_dt = fonts.get(11)
@@ -418,13 +442,8 @@ async def render_baiye_card(
     cap_denom = float(max(BAIYE_MAX_CAPACITY, member_num, 1))
     d.rounded_rectangle([(stat_x1, bar_y1), (stat_x2, bar_y2)], radius=4, fill=(56, 60, 68))
 
-    # 分段渲染：正式成员（鎏金）+ 学徒（天青蓝），与图例颜色一一对应
     bx = float(stat_x1)
-    seg_specs = [
-        (formal_cnt, TEXT_GOLD),
-        (apprentice_cnt, (112, 172, 220)),
-    ]
-    for cnt_s, seg_c in seg_specs:
+    for cnt_s, seg_c in ((formal_cnt, TEXT_GOLD), (apprentice_cnt, (112, 172, 220))):
         if cnt_s <= 0:
             continue
         sw_seg = bar_w * (cnt_s / cap_denom)
@@ -434,6 +453,17 @@ async def render_baiye_card(
         bx = ex + 1.5
 
     y += header_h
+
+    # ==================== 板块一·附：百业公告条 ====================
+    if notice_lines:
+        y += 12
+        d.rounded_rectangle([(x0, y), (x1, y + notice_h)], radius=10, fill=(250, 246, 236), outline=(228, 214, 184), width=1)
+        f_nb = fonts.get(11, bold=True)
+        d.rounded_rectangle([(x0 + 12, y + 11), (x0 + 60, y + 31)], radius=5, fill=(176, 126, 36))
+        d.text((x0 + 19, y + 13), "公告", font=f_nb, fill=(255, 250, 240))
+        for li, line in enumerate(notice_lines):
+            d.text((x0 + 70, y + 11 + li * 19), line, font=f_notice, fill=TEXT_SUB)
+        y += notice_h
 
     # ==================== 板块二：社长 & 副社长 ====================
     if leaders:
@@ -451,14 +481,12 @@ async def render_baiye_card(
             lx2 = lx1 + l_card_w
             ly2 = ly1 + leader_card_h
 
-            is_pres = ld["title"] == "社长"
+            is_pres = ld.get("style_key") == "社长"
             border_c = (212, 174, 108) if is_pres else BORDER_LIGHT
             d.rounded_rectangle([(lx1, ly1), (lx2, ly2)], radius=12, fill=BG_CARD, outline=border_c, width=1)
-            # 左侧细色条
             accent_c = (184, 58, 52) if is_pres else TEXT_GOLD_DARK
             d.rounded_rectangle([(lx1, ly1 + 14), (lx1 + 4, ly2 - 14)], radius=2, fill=accent_c)
 
-            # 头像
             av_x, av_y, av_s = lx1 + 16, ly1 + 13, 58
             av_img = images_map.get(ld["avatar_url"]) if ld["avatar_url"] else None
             if av_img is not None:
@@ -470,57 +498,37 @@ async def render_baiye_card(
                 f_ph = fonts.get(22, bold=True)
                 d.text((av_x + (av_s - _tw(ch, f_ph)) / 2, av_y + 14), ch, font=f_ph, fill=TEXT_SUB)
 
-            # 在线绿点角标
-            if ld["is_online"]:
-                d.ellipse([(av_x + av_s - 10, av_y + av_s - 10), (av_x + av_s + 2, av_y + av_s + 2)], fill=ONLINE_GREEN, outline=BG_CARD, width=2)
-
-            # 第一行：职位胶囊 + 昵称 + 等级
             info_x = av_x + av_s + 14
-            badge_bg, badge_fg, badge_bd = POST_BADGE_STYLES[ld["title"]]
+            badge_bg, badge_fg, badge_bd = POST_BADGE_STYLES[ld.get("style_key", "副社长")]
             f_b = fonts.get(11, bold=True)
             bw = _tw(ld["title"], f_b) + 12
             d.rounded_rectangle([(info_x, ly1 + 15), (info_x + bw, ly1 + 34)], radius=5, fill=badge_bg, outline=badge_bd, width=1)
             d.text((info_x + 6, ly1 + 17), ld["title"], font=f_b, fill=badge_fg)
 
             cur_x = info_x + bw + 8
-            # 若副社长同时有自定义职位，轻量附标
-            if ld["custom_post"] and ld["custom_post"] != ld["title"]:
-                cb_bg, cb_fg, cb_bd = POST_BADGE_STYLES["自定义"]
-                cb_w = _tw(ld["custom_post"], f_b) + 10
-                d.rounded_rectangle([(cur_x, ly1 + 15), (cur_x + cb_w, ly1 + 34)], radius=5, fill=cb_bg, outline=cb_bd, width=1)
-                d.text((cur_x + 5, ly1 + 17), ld["custom_post"], font=f_b, fill=cb_fg)
-                cur_x += cb_w + 8
-
-            lv_s = f"Lv.{ld['level']}" if ld["level"] > 0 else ""
-            f_lv2 = fonts.get(12)
-            lv_w2 = _tw(lv_s, f_lv2) if lv_s else 0
             f_nm = fonts.get(16, bold=True)
-            max_nm_w = max(60, int(lx2 - 14 - lv_w2 - 8 - cur_x))
-            nm_disp = _trunc(ld["nickname"], f_nm, max_nm_w)
+            nm_disp = _trunc(ld["nickname"], f_nm, max(80, int(lx2 - 14 - cur_x)))
             d.text((cur_x, ly1 + 13), nm_disp, font=f_nm, fill=TEXT_DARK)
-            if lv_s:
-                d.text((lx2 - 14 - lv_w2, ly1 + 17), lv_s, font=f_lv2, fill=TEXT_MUTED)
 
-            # 第二行：流派 · 造诣 · 本周活跃
             f_m2 = fonts.get(12)
             parts_m2: list[str] = []
             if ld["liupai_short"] and ld["liupai_short"] != "-":
                 parts_m2.append(f"流派 {ld['liupai_short']}")
             if ld["kf"] > 0:
-                parts_m2.append(f"造诣 {ld['kf']:,}")
+                parts_m2.append(f"造诣 {ld['kf'] / 10000.0:.3f}鹅")
             parts_m2.append(f"本周活跃 {ld['liveness']:,}")
             d.text((info_x, ly1 + 48), "  ·  ".join(parts_m2), font=f_m2, fill=TEXT_SUB)
 
         y += leader_rows * leader_card_h + max(0, leader_rows - 1) * leader_row_gap
 
-    # ==================== 板块三：全部成员名单（双列紧凑表格） ====================
+    # ==================== 板块三：全员花名册（按本周活跃度降序，低于 1000 标红） ====================
     y += sec_gap
     _draw_section_title(
         d,
         x0,
         y,
         f"全部成员名单（共 {len(members)} 人 · 按本周活跃度排序）",
-        "绿点=在线  ·  金底=本人",
+        f"活跃<{LOW_LIVENESS_THRESHOLD} 标红  ·  金底=本人",
     )
     y += sec_title_h
 
@@ -528,7 +536,6 @@ async def render_baiye_card(
     col_w = (BAIYE_INNER_W - col_gap) // 2  # 408px
     table_h = table_head_h + rows_per_col * row_h + table_pad_b
 
-    # 切分左右两栏（顺序从左栏 1..half 接右栏 half+1..N）
     split_idx = rows_per_col
     col_slices = [
         (0, members[:split_idx]),
@@ -549,21 +556,17 @@ async def render_baiye_card(
         cy1 = y
         cy2 = y + table_h
 
-        # 外框白卡
         d.rounded_rectangle([(cx1, cy1), (cx2, cy2)], radius=12, fill=BG_CARD, outline=BORDER_LIGHT, width=1)
-        # 表头底条
         d.rounded_rectangle([(cx1 + 1, cy1 + 1), (cx2 - 1, cy1 + table_head_h)], radius=11, fill=(244, 241, 234))
         d.rectangle([(cx1 + 1, cy1 + table_head_h - 10), (cx2 - 1, cy1 + table_head_h)], fill=(244, 241, 234))
         d.line([(cx1 + 1, cy1 + table_head_h), (cx2 - 1, cy1 + table_head_h)], fill=BORDER_LIGHT, width=1)
 
-        # 列坐标锚点（总宽 408px）
-        # [0..34] 序号 | [36..44] 在线点 | [50..220] 昵称+职位 | [224..276] 流派 | [280..338] 造诣 | [346..400] 活跃
+        # 去掉在线绿点后，给昵称+职位留出更宽敞的排布空间
         x_idx_c = cx1 + 20
-        x_dot = cx1 + 38
-        x_name = cx1 + 52
-        x_name_end = cx1 + 220
+        x_name = cx1 + 38
+        x_name_end = cx1 + 222
         x_lp_c = cx1 + 250
-        x_kf_r = cx1 + 338
+        x_kf_r = cx1 + 340
         x_lv_r = cx1 + col_w - 10
 
         th_y = cy1 + 8
@@ -581,10 +584,9 @@ async def render_baiye_card(
             ry1 = cy1 + table_head_h + r_i * row_h
             ry2 = ry1 + row_h
 
-            rid = str(m.get("roleId") or "")
+            rid = m["roleId"]
             is_self = bool(self_role_id and rid == self_role_id)
 
-            # 行底色：本人淡金高亮，其余斑马纹
             if is_self:
                 d.rectangle([(cx1 + 1, ry1), (cx2 - 1, ry2)], fill=SELF_ROW_BG)
                 d.rectangle([(cx1 + 1, ry1 + 4), (cx1 + 4, ry2 - 4)], fill=SELF_ROW_ACCENT)
@@ -605,18 +607,12 @@ async def render_baiye_card(
                 fill=TEXT_GOLD_DARK if is_self else TEXT_MUTED,
             )
 
-            # 2) 在线点
-            is_online = _parse_int(m.get("isOnline")) == 1
-            d.ellipse([(x_dot, ry1 + 13), (x_dot + 7, ry1 + 20)], fill=ONLINE_GREEN if is_online else OFFLINE_DOT)
+            # 2) 昵称 + 职位小胶囊
+            post_txt, post_style_key = _resolve_post_style(m["post"])
+            badge_total_w = (_tw(post_txt, f_post) + 10 + 6) if post_txt else 0.0
 
-            # 3) 昵称 + 职位小胶囊（先预留胶囊宽度，昵称自适应截断，绝不重叠）
-            post_txt, post_style_key = _resolve_member_post(m)
-            badge_total_w = 0.0
-            if post_txt:
-                badge_total_w = _tw(post_txt, f_post) + 10 + 6  # 内边距 10 + 间距 6
-
-            nick = str(m.get("nickname") or "无名游侠")
-            avail_name_w = max(48, int((x_name_end - x_name) - badge_total_w))
+            nick = m["nickname"]
+            avail_name_w = max(56, int((x_name_end - x_name) - badge_total_w))
             nick_disp = _trunc(nick, f_name, avail_name_w)
             d.text(
                 (x_name, mid_text_y),
@@ -630,30 +626,30 @@ async def render_baiye_card(
                 by1 = ry1 + 8
                 by2 = ry1 + 25
                 bw = _tw(post_txt, f_post) + 10
-                bg_c, fg_c, bd_c = POST_BADGE_STYLES.get(post_style_key, POST_BADGE_STYLES["社众"])
+                bg_c, fg_c, bd_c = POST_BADGE_STYLES.get(post_style_key, POST_BADGE_STYLES["自定义"])
                 d.rounded_rectangle([(bx, by1), (bx + bw, by2)], radius=4, fill=bg_c, outline=bd_c, width=1)
                 d.text((bx + 5, by1 + 2), post_txt, font=f_post, fill=fg_c)
 
-            # 4) 流派简称
-            lp_txt = _resolve_member_liupai_short(m)
+            # 3) 流派简称
+            lp_txt = _resolve_liupai_short_from_ids(m["kongfuMain"], m["kongfuSub"])
             lp_disp = _trunc(lp_txt, f_lp, 52)
             d.text((x_lp_c - _tw(lp_disp, f_lp) / 2, mid_text_y + 1), lp_disp, font=f_lp, fill=TEXT_SUB)
 
-            # 5) 造诣
-            kf_val = _parse_int(m.get("maxXiuweiKungfu"))
-            kf_txt = f"{kf_val}" if kf_val > 0 else "-"
+            # 4) 造诣（鹅值更直观）
+            kf_val = m["kf"]
+            kf_txt = f"{kf_val / 10000.0:.2f}鹅" if kf_val > 0 else "-"
             kf_color = TEXT_GOLD_DARK if kf_val >= 58000 else TEXT_DARK
             d.text((x_kf_r - _tw(kf_txt, f_num), mid_text_y), kf_txt, font=f_num, fill=kf_color)
 
-            # 6) 本周活跃
-            lv_val = _parse_int(m.get("liveness"))
+            # 5) 本周活跃（>=3000 绿色加粗，<1000 红色加粗警示）
+            lv_val = m["liveness"]
             lv_txt = f"{lv_val}"
             if lv_val >= 3000:
                 lv_color = (42, 138, 86)
                 lv_font = f_num_b
-            elif lv_val == 0:
-                lv_color = (182, 132, 132)
-                lv_font = f_num
+            elif lv_val < LOW_LIVENESS_THRESHOLD:
+                lv_color = TEXT_RED
+                lv_font = f_num_b
             else:
                 lv_color = TEXT_SUB
                 lv_font = f_num
@@ -664,8 +660,8 @@ async def render_baiye_card(
     # ==================== 底部页脚 ====================
     f_foot = fonts.get(11)
     foot_txt = (
-        f"数据同步于 {datetime.fromtimestamp(fetched_ts).strftime('%Y-%m-%d %H:%M')}  ·  "
-        "本地缓存 30 分钟  ·  发送 /百业 刷新 可立即拉取最新名单"
+        f"数据同步于 {datetime.fromtimestamp(fetched_ts).strftime('%Y-%m-%d %H:%M')}（网易大神）  ·  "
+        "发送 /百业 刷新 可拉取最新花名册  ·  发送 /百业周报 查看周度战报"
     )
     d.text(((BAIYE_W - _tw(foot_txt, f_foot)) / 2, y + 12), foot_txt, font=f_foot, fill=TEXT_MUTED)
 

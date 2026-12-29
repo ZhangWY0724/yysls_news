@@ -24,7 +24,7 @@ RANK_META: dict[str, dict[str, Any]] = {
         "cmd_hint": "/造诣榜",
         "accent": (184, 130, 38),
         "bg_tint": (253, 247, 233),
-        "source": "mini",
+        "source": "dashen",
     },
     "fashion": {
         "title": "绝世风华榜",
@@ -34,7 +34,7 @@ RANK_META: dict[str, dict[str, Any]] = {
         "cmd_hint": "/风华榜",
         "accent": (168, 86, 124),
         "bg_tint": (252, 242, 246),
-        "source": "mini",
+        "source": "dashen",
     },
     "explore": {
         "title": "江湖探索榜",
@@ -44,7 +44,7 @@ RANK_META: dict[str, dict[str, Any]] = {
         "cmd_hint": "/探索榜",
         "accent": (46, 130, 118),
         "bg_tint": (236, 246, 244),
-        "source": "mini",
+        "source": "dashen",
     },
     "graduation": {
         "title": "流派毕业榜",
@@ -54,7 +54,7 @@ RANK_META: dict[str, dict[str, Any]] = {
         "cmd_hint": "/毕业榜",
         "accent": (64, 108, 158),
         "bg_tint": (238, 244, 251),
-        "source": "mini",
+        "source": "dashen",
     },
     "recharge": {
         "title": "江湖豪侠榜",
@@ -223,30 +223,30 @@ def sync_from_recharge(
 
 
 def _backfill_sync_worker(*, compute_grad: bool = True) -> dict[str, int]:
-    """同步回填双渠道存量缓存（小程序 regional_data + 毕业率 + 网易大神 ds_recharge）。"""
+    """同步回填网易大神全五榜存量缓存（ds_role_bundle 角色画像 + 毕业率 + ds_recharge 累充）。"""
     from app.graduation_engine import UnsupportedLiupaiError, evaluate_graduation
 
     grad_ver = get_grad_model_version_tag()
     existing_map = {int(r["qq_id"]): r for r in db.list_profile_caches()}
     stats = {"mini": 0, "grad": 0, "dashen": 0}
 
-    # 1. 回填小程序基础画像与毕业率（来自 bindings + role_cache.regional_data）
-    for b, payload, ts in db.list_latest_regional_snapshots():
+    # 1. 回填网易大神角色基础画像与毕业率（来自 dashen_bindings + role_cache.ds_role_bundle）
+    for ds_b, payload, ts in db.list_latest_dashen_role_snapshots():
         if not payload:
             continue
-        cur = existing_map.get(b.qq_id)
-        need_mini = (
+        cur = existing_map.get(ds_b.qq_id)
+        need_role = (
             cur is None
             or float(cur.get("regional_updated_at") or 0.0) < ts
             or not str(cur.get("role_name") or "")
         )
-        if need_mini:
+        if need_role:
             sync_from_regional(
-                b.qq_id,
+                ds_b.qq_id,
                 payload,
                 ts,
-                fallback_role_name=b.role_name,
-                fallback_role_avatar=b.role_avatar,
+                fallback_role_name=ds_b.role_name,
+                fallback_role_avatar=ds_b.role_avatar,
             )
             stats["mini"] += 1
 
@@ -256,12 +256,11 @@ def _backfill_sync_worker(*, compute_grad: bool = True) -> dict[str, int]:
             if cur_g_ver != grad_ver or cur_g_ts < ts:
                 try:
                     report = evaluate_graduation(payload)
-                    sync_from_graduation(b.qq_id, report, ts)
+                    sync_from_graduation(ds_b.qq_id, report, ts)
                     stats["grad"] += 1
                 except UnsupportedLiupaiError:
-                    # 标记为已检查（-2.0 表示当前模型版本暂不支持该流派，避免重复空转）
                     db.upsert_profile_graduation(
-                        b.qq_id,
+                        ds_b.qq_id,
                         grad_pct=-2.0,
                         grad_grade="",
                         grad_liupai="",
@@ -269,7 +268,7 @@ def _backfill_sync_worker(*, compute_grad: bool = True) -> dict[str, int]:
                         grad_source_ts=float(ts),
                     )
                 except Exception as exc:
-                    logger.warning("回填毕业率失败 (qq=%s): %s", b.qq_id, exc)
+                    logger.warning("回填毕业率失败 (qq=%s): %s", ds_b.qq_id, exc)
 
     # 2. 回填网易大神累充数据（独立来源：dashen_bindings + role_cache.ds_recharge）
     for ds_b, payload, ts in db.list_latest_recharge_snapshots():
@@ -295,26 +294,115 @@ def _backfill_sync_worker(*, compute_grad: bool = True) -> dict[str, int]:
     return stats
 
 
+def sync_graduation_from_bundle(qq_id: int, data: dict[str, Any], source_ts: float) -> None:
+    """根据最新角色数据本地计算并更新毕业率缓存（纯本地计算约 15ms，零网络开销）。"""
+    if not data:
+        return
+    from app.graduation_engine import UnsupportedLiupaiError, evaluate_graduation
+
+    grad_ver = get_grad_model_version_tag()
+    try:
+        report = evaluate_graduation(data)
+        sync_from_graduation(qq_id, report, source_ts)
+    except UnsupportedLiupaiError:
+        db.upsert_profile_graduation(
+            int(qq_id),
+            grad_pct=-2.0,
+            grad_grade="",
+            grad_liupai="",
+            grad_model_ver=grad_ver,
+            grad_source_ts=float(source_ts),
+        )
+    except Exception as exc:
+        logger.warning("同步毕业率公共画像失败 (qq=%s): %s", qq_id, exc)
+
+
+async def sync_full_dashen_profile(
+    binding: Any,
+    *,
+    force_role: bool = False,
+    force_recharge: bool = False,
+    recharge_ttl_sec: int = 24 * 3600,
+) -> None:
+    """
+    为单个网易大神绑定账号同步完整五榜画像（造诣/风华/探索/毕业 + 脱敏累充）。
+    用于扫码绑定后、/刷新 后或后台存量补全，单步异常静默兜底不中断主流程。
+    """
+    from app.dashen_api import dashen_api
+
+    try:
+        await dashen_api.get_role_bundle(binding, force_refresh=force_role)
+    except Exception as exc:
+        logger.warning("自动同步角色画像失败 (qq=%s): %s", binding.qq_id, exc)
+
+    try:
+        need_rc = force_recharge
+        if not need_rc:
+            cached_rc, _ = db.get_cache(binding.qq_id, "ds_recharge", recharge_ttl_sec)
+            need_rc = cached_rc is None
+        if need_rc:
+            await dashen_api.get_recharge_amount(binding, force_refresh=True)
+    except Exception as exc:
+        logger.warning("自动同步累充画像失败 (qq=%s): %s", binding.qq_id, exc)
+
+
+async def warmup_missing_dashen_profiles() -> dict[str, int]:
+    """
+    启动后低速错峰补全存量网易大神绑定玩家的五榜缓存（仅补全缺失角色或累充缓存的账号，间隔 1.5s 防频控）。
+    """
+    from app.dashen_api import dashen_api
+
+    stats = {"checked": 0, "role_synced": 0, "recharge_synced": 0}
+    try:
+        await asyncio.sleep(3.0)
+        await ensure_profiles_backfilled(compute_grad=True)
+        bindings = db.list_dashen_bindings()
+        for b in bindings:
+            stats["checked"] += 1
+            prof = db.get_profile_cache(b.qq_id) or {}
+            need_role = float(prof.get("regional_updated_at") or 0.0) <= 0
+            need_rc = float(prof.get("recharge_amount") if prof.get("recharge_amount") is not None else -1.0) < 0
+
+            if not need_role and not need_rc:
+                continue
+
+            if need_role:
+                try:
+                    await dashen_api.get_role_bundle(b, force_refresh=False)
+                    stats["role_synced"] += 1
+                except Exception as exc:
+                    logger.warning("启动补全角色五榜失败 (qq=%s): %s", b.qq_id, exc)
+                await asyncio.sleep(1.5)
+
+            if need_rc:
+                try:
+                    await dashen_api.get_recharge_amount(b, force_refresh=False)
+                    stats["recharge_synced"] += 1
+                except Exception as exc:
+                    logger.warning("启动补全累充五榜失败 (qq=%s): %s", b.qq_id, exc)
+                await asyncio.sleep(1.5)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("启动五榜缓存补全任务异常: %s", exc)
+    return stats
+
+
 async def ensure_profiles_backfilled(*, compute_grad: bool = True) -> dict[str, int]:
-    """并发安全地回填双渠道存量公共画像缓存。"""
+    """并发安全地回填网易大神存量公共画像缓存。"""
     async with _BACKFILL_LOCK:
         return await asyncio.to_thread(_backfill_sync_worker, compute_grad=compute_grad)
 
 
 def _format_profile_row(row: dict[str, Any], dimension: str) -> dict[str, Any]:
-    """统一将公共画像行转换为榜单条目，按渠道优先选取昵称/头像，累充强制脱敏。"""
-    is_ds_dim = dimension == "recharge"
+    """统一将公共画像行转换为榜单条目，累充强制脱敏。"""
     mini_name = str(row.get("role_name") or "").strip()
     mini_av = str(row.get("role_avatar") or "").strip()
     ds_name = str(row.get("ds_role_name") or "").strip()
     ds_av = str(row.get("ds_role_avatar") or "").strip()
 
-    if is_ds_dim:
-        display_name = mini_name or ds_name or "无名游侠"
-        raw_av = mini_av or ds_av
-    else:
-        display_name = mini_name or "无名游侠"
-        raw_av = mini_av
+    display_name = mini_name or ds_name or "无名游侠"
+    raw_av = mini_av or ds_av
 
     goose_raw = int(row.get("goose_raw") or 0)
     fashion_score = int(row.get("fashion_score") or 0)
@@ -347,8 +435,8 @@ def _format_profile_row(row: dict[str, Any], dimension: str) -> dict[str, Any]:
 
 
 def get_ranked_entries(dimension: str) -> list[dict[str, Any]]:
-    """从公共画像缓存读取并按指定维度降序排序。"""
-    rows = db.list_profile_caches()
+    """从网易大神有效绑定玩家的公共画像缓存读取并按指定维度降序排序。"""
+    rows = db.list_dashen_profile_caches()
     items: list[dict[str, Any]] = []
     for r in rows:
         it = _format_profile_row(r, dimension)

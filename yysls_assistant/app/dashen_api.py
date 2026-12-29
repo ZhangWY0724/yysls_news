@@ -534,8 +534,10 @@ class DashenApiClient:
         binding: DashenBinding,
         path: str,
         extra_payload: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """调用 datamsapi.ds.163.com 侠境/试剑数据接口（遇 token 失效自动重换并重试一次）"""
+        *,
+        origin: str = ACT_ORIGIN,
+    ) -> Any:
+        """调用 datamsapi.ds.163.com 角色/战报/百业数据接口（遇 token 失效自动重换并重试一次）"""
         cur_binding, token, dts = await self._ensure_report_token(binding, force_refresh=False)
 
         for attempt in range(2):
@@ -556,8 +558,8 @@ class DashenApiClient:
                     content=body_str.encode("utf-8"),
                     headers={
                         "Content-Type": "application/json;charset=UTF-8",
-                        "Origin": ACT_ORIGIN,
-                        "Referer": f"{ACT_ORIGIN}/",
+                        "Origin": origin,
+                        "Referer": f"{origin}/",
                         "User-Agent": BROWSER_UA,
                     },
                 )
@@ -566,20 +568,150 @@ class DashenApiClient:
                 cur_binding, token, dts = await self._ensure_report_token(cur_binding, force_refresh=True)
                 continue
             if resp.status_code != 200:
-                raise DashenApiError(f"战报接口请求失败 (HTTP {resp.status_code})")
+                raise DashenApiError(f"网易大神接口请求失败 (HTTP {resp.status_code})")
 
             body = resp.json()
-            if body.get("code") == 0 and isinstance(body.get("data"), dict):
+            # 兼容两类响应结构：
+            # 1) code == 0 且 data 为 dict/list（roleInfo / queryPvp / clubInfo / clubWeekReport / PVE）
+            # 2) success == True 且 data 为 dict（proxyGameRole 无 code 字段）
+            is_ok = (body.get("code") == 0 or (body.get("success") is True and body.get("code") in (None, 0, 200)))
+            if is_ok and isinstance(body.get("data"), (dict, list)):
                 return body["data"]
 
             if attempt == 0:
                 cur_binding, token, dts = await self._ensure_report_token(cur_binding, force_refresh=True)
                 continue
 
-            msg = body.get("msg") or body.get("errmsg") or f"code={body.get('code')}"
-            raise DashenApiError(f"战报接口返回异常：{msg}")
+            msg = body.get("msg") or body.get("errmsg") or body.get("errorMsg") or f"code={body.get('code')}"
+            raise DashenApiError(f"网易大神接口返回异常：{msg}")
 
-        raise DashenApiError("战报接口请求失败，请稍后重试")
+        raise DashenApiError("网易大神接口请求失败，请稍后重试")
+
+    # ==================== 2.5 角色面板 / 探索 / 止戈 / 百业与周报接口 ====================
+
+    async def get_role_bundle(
+        self,
+        binding: DashenBinding,
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[dict[str, Any], bool, float]:
+        """并发拉取 proxyGameRole + roleInfo，产出统一角色数据包并缓存 30 分钟"""
+        from app.dashen_adapter import build_unified_role_data
+        from app.game_configs import game_configs
+
+        await game_configs.ensure_fresh()
+        ttl = max(60, int(config_store.load().cache_ttl_minutes) * 60)
+        if not force_refresh:
+            cached, ts = db.get_cache(binding.qq_id, "ds_role_bundle", ttl)
+            if cached is not None:
+                return cached, True, ts
+
+        proxy_data, role_info = await asyncio.gather(
+            self._datams_post(binding, "/v1/h72roletool/proxyGameRole"),
+            self._datams_post(binding, "/v1/h72roletool/roleInfo"),
+        )
+        unified = build_unified_role_data(
+            proxy_data if isinstance(proxy_data, dict) else {},
+            role_info if isinstance(role_info, dict) else {},
+            fallback_role_id=binding.role_id,
+            fallback_role_name=binding.role_name,
+            fallback_role_avatar=binding.role_avatar,
+        )
+        ts = db.set_cache(binding.qq_id, "ds_role_bundle", unified)
+
+        # 同步最新角色名与头像到绑定表
+        upd_name = unified.get("roleName") or binding.role_name
+        upd_av = unified.get("roleAvatar") or binding.role_avatar
+        if upd_name != binding.role_name or upd_av != binding.role_avatar:
+            db.update_dashen_binding_fields(binding.qq_id, role_name=upd_name, role_avatar=upd_av)
+
+        # 沉淀至五榜公共画像缓存（同步更新造诣/风华/探索 + 本地计算毕业率）
+        from app.profile_cache import sync_from_regional, sync_graduation_from_bundle
+        sync_from_regional(
+            binding.qq_id,
+            unified,
+            ts,
+            fallback_role_name=upd_name,
+            fallback_role_avatar=upd_av,
+        )
+        sync_graduation_from_bundle(binding.qq_id, unified, ts)
+        return unified, False, ts
+
+    async def get_pvp_data(
+        self,
+        binding: DashenBinding,
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[list[dict[str, Any]], bool, float]:
+        """拉取网易大神止戈 5 模式当前赛季战绩（/v1/h72roletool/queryPvp）"""
+        ttl = max(60, int(config_store.load().cache_ttl_minutes) * 60)
+        if not force_refresh:
+            cached, ts = db.get_cache(binding.qq_id, "ds_pvp", ttl)
+            if isinstance(cached, dict) and isinstance(cached.get("items"), list):
+                return cached["items"], True, ts
+
+        raw = await self._datams_post(binding, "/v1/h72roletool/queryPvp")
+        items = raw if isinstance(raw, list) else []
+        ts = db.set_cache(binding.qq_id, "ds_pvp", {"items": items})
+        return items, False, ts
+
+    async def get_club_info(
+        self,
+        binding: DashenBinding,
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[dict[str, Any], bool, float]:
+        """拉取网易大神百业基础信息与完整花名册（/v1/h72roletool/clubInfo）"""
+        ttl = max(60, int(config_store.load().cache_ttl_minutes) * 60)
+        if not force_refresh:
+            cached, ts = db.get_cache(binding.qq_id, "ds_club_info", ttl)
+            if cached is not None:
+                return cached, True, ts
+
+        data = await self._datams_post(
+            binding,
+            "/v1/h72roletool/clubInfo",
+            origin="https://act8.ds.163.com",
+        )
+        if not isinstance(data, dict) or not (data.get("clubId") or data.get("clubName")):
+            raise DashenApiError("当前角色暂未加入百业，或暂未同步到百业信息")
+        ts = db.set_cache(binding.qq_id, "ds_club_info", data)
+        return data, False, ts
+
+    async def get_club_week_report(
+        self,
+        binding: DashenBinding,
+        *,
+        week_offset: int = 1,
+        force_refresh: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any], bool, float]:
+        """
+        拉取百业周报（week_offset=1 上周完整版，0 本周实时版）。
+        返回 (report_data, club_info, from_cache, fetched_at_ts)。
+        """
+        club_info, _, ts_c = await self.get_club_info(binding, force_refresh=force_refresh)
+        club_id = str(club_info.get("clubId") or "").strip()
+        if not club_id:
+            raise DashenApiError("未获取到所属百业 ID，无法查询百业周报")
+
+        wo = 0 if int(week_offset) == 0 else 1
+        ttl = max(60, int(config_store.load().cache_ttl_minutes) * 60)
+        cache_key = f"ds_club_week_report_w{wo}"
+        if not force_refresh:
+            cached, ts = db.get_cache(binding.qq_id, cache_key, ttl)
+            if cached is not None:
+                return cached, club_info, True, max(ts, ts_c)
+
+        data = await self._datams_post(
+            binding,
+            "/v1/h72roletool/clubWeekReport",
+            extra_payload={"clubId": club_id, "weekOffset": wo},
+            origin="https://act8.ds.163.com",
+        )
+        if not isinstance(data, dict):
+            raise DashenApiError("百业周报接口返回数据为空")
+        ts = db.set_cache(binding.qq_id, cache_key, data)
+        return data, club_info, False, max(ts, ts_c)
 
     # ==================== 3. PVE 侠境/试剑业务接口 ====================
 
