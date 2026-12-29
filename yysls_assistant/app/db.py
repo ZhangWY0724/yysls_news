@@ -248,6 +248,10 @@ class Database:
             else:
                 conn.execute("DELETE FROM role_cache WHERE qq_id = ?", (qq_id,))
 
+    def clear_dashen_cache(self, qq_id: int | None = None) -> None:
+        """清理指定 QQ（或全部）的网易大神接口缓存"""
+        self.clear_cache(qq_id)
+
     def list_latest_dashen_role_snapshots(self) -> list[tuple[DashenBinding, dict[str, Any], float]]:
         """读取所有网易大神绑定用户本地最近缓存的 ds_role_bundle 快照（不校验 TTL）。"""
         with self._lock, self._connect() as conn:
