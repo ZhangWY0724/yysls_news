@@ -556,12 +556,18 @@ async def render_pve_battle_card(
             draw.text((cx1 + 18, _text_vcenter_y(sec_lbl, slf, bar_y + bar_h / 2.0)), sec_lbl, font=slf, fill=TEXT_DARK)
             draw.rounded_rectangle([(bar_x1, bar_y), (bar_x2, bar_y + bar_h)], radius=8, fill=(234, 232, 226, 255))
 
+            n_seg = len(breakdown)
+            gap_px = 1.0
+            avail_w = max(0.0, bar_w - gap_px * max(0, n_seg - 1))
             acc_x = bar_x1
             for bi, seg in enumerate(breakdown):
-                sw = max(4.0, bar_w * (seg["pct"] / 100.0))
-                nx = min(bar_x2, acc_x + sw) if bi < len(breakdown) - 1 else bar_x2
-                draw.rounded_rectangle([(acc_x, bar_y), (nx, bar_y + bar_h)], radius=4, fill=(*seg["color"], 255))
-                acc_x = nx + 1
+                if acc_x >= bar_x2:
+                    break
+                sw = max(2.0, avail_w * (max(0.0, float(seg["pct"])) / 100.0))
+                nx = bar_x2 if bi == n_seg - 1 else min(bar_x2, acc_x + sw)
+                if nx > acc_x:
+                    draw.rounded_rectangle([(acc_x, bar_y), (nx, bar_y + bar_h)], radius=4, fill=(*seg["color"], 255))
+                acc_x = nx + gap_px
 
             leg_x = cx1 + 18
             leg_cy = cur_y + 35
