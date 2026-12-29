@@ -132,6 +132,37 @@ class Database:
                     bound_at TEXT DEFAULT '',
                     updated_at TEXT DEFAULT ''
                 );
+
+                CREATE TABLE IF NOT EXISTS user_profile_cache (
+                    qq_id INTEGER PRIMARY KEY,
+                    -- 小程序渠道专属字段（仅由小程序接口与毕业率计算写入，仅在小程序解绑时清理）
+                    role_id TEXT DEFAULT '',
+                    role_name TEXT DEFAULT '',
+                    role_avatar TEXT DEFAULT '',
+                    school_name TEXT DEFAULT '',
+                    club_name TEXT DEFAULT '',
+                    liupai_label TEXT DEFAULT '',
+                    icon1_url TEXT DEFAULT '',
+                    icon2_url TEXT DEFAULT '',
+                    goose_raw INTEGER DEFAULT 0,
+                    fashion_score INTEGER DEFAULT 0,
+                    fashion_name TEXT DEFAULT '',
+                    explore_score INTEGER DEFAULT 0,
+                    grad_pct REAL DEFAULT -1.0,
+                    grad_grade TEXT DEFAULT '',
+                    grad_liupai TEXT DEFAULT '',
+                    grad_model_ver TEXT DEFAULT '',
+                    grad_source_ts REAL DEFAULT 0.0,
+                    regional_updated_at REAL DEFAULT 0.0,
+                    -- 网易大神渠道专属字段（仅由大神累充接口写入，仅在大神解绑时清理）
+                    ds_role_id TEXT DEFAULT '',
+                    ds_role_name TEXT DEFAULT '',
+                    ds_role_avatar TEXT DEFAULT '',
+                    recharge_amount REAL DEFAULT -1.0,
+                    recharge_updated_at REAL DEFAULT 0.0,
+                    -- 公共更新时间戳
+                    updated_at REAL DEFAULT 0.0
+                );
                 """
             )
 
@@ -242,8 +273,9 @@ class Database:
     def delete_binding(self, qq_id: int) -> bool:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM bindings WHERE qq_id = ?", (qq_id,))
-            # 仅清理小程序侧缓存，不影响独立的网易大神 ds_* 缓存
+            # 仅清理小程序侧缓存，不影响独立的网易大神 ds_* 缓存与公共画像中的大神字段
             conn.execute("DELETE FROM role_cache WHERE qq_id = ? AND endpoint NOT LIKE 'ds_%'", (qq_id,))
+            self._clear_profile_mini_locked(conn, qq_id)
             return cur.rowcount > 0
 
     # ==================== 网易大神独立绑定存储 ====================
@@ -337,6 +369,7 @@ class Database:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM dashen_bindings WHERE qq_id = ?", (qq_id,))
             conn.execute("DELETE FROM role_cache WHERE qq_id = ? AND endpoint LIKE 'ds_%'", (qq_id,))
+            self._clear_profile_dashen_locked(conn, qq_id)
             return cur.rowcount > 0
 
     def clear_dashen_cache(self, qq_id: int | None = None) -> None:
@@ -410,6 +443,229 @@ class Database:
                         payload = {}
                 result.append((binding, payload, fetched_at))
             return result
+
+    def list_latest_recharge_snapshots(self) -> list[tuple[DashenBinding, dict[str, Any], float]]:
+        """读取所有网易大神绑定用户本地最近缓存的 ds_recharge 快照（不校验 TTL，不触发上游请求）"""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT d.*, c.payload_json, c.fetched_at
+                FROM dashen_bindings d
+                LEFT JOIN role_cache c
+                  ON d.qq_id = c.qq_id AND c.endpoint = 'ds_recharge'
+                """
+            ).fetchall()
+            result: list[tuple[DashenBinding, dict[str, Any], float]] = []
+            for r in rows:
+                ds_binding = self._row_to_dashen_binding(r)
+                payload: dict[str, Any] = {}
+                fetched_at = float(r["fetched_at"] or 0.0)
+                if r["payload_json"]:
+                    try:
+                        parsed = json.loads(r["payload_json"])
+                        if isinstance(parsed, dict):
+                            payload = parsed
+                    except Exception:
+                        payload = {}
+                result.append((ds_binding, payload, fetched_at))
+            return result
+
+    # ==================== 双渠道隔离公共画像缓存 ====================
+
+    @staticmethod
+    def _clear_profile_mini_locked(conn: sqlite3.Connection, qq_id: int) -> None:
+        now = time.time()
+        conn.execute(
+            """
+            UPDATE user_profile_cache SET
+                role_id='', role_name='', role_avatar='',
+                school_name='', club_name='', liupai_label='',
+                icon1_url='', icon2_url='',
+                goose_raw=0, fashion_score=0, fashion_name='', explore_score=0,
+                grad_pct=-1.0, grad_grade='', grad_liupai='', grad_model_ver='', grad_source_ts=0.0,
+                regional_updated_at=0.0, updated_at=?
+            WHERE qq_id=?
+            """,
+            (now, qq_id),
+        )
+        conn.execute(
+            "DELETE FROM user_profile_cache WHERE qq_id=? AND regional_updated_at<=0 AND recharge_amount<0 AND ds_role_name=''",
+            (qq_id,),
+        )
+
+    @staticmethod
+    def _clear_profile_dashen_locked(conn: sqlite3.Connection, qq_id: int) -> None:
+        now = time.time()
+        conn.execute(
+            """
+            UPDATE user_profile_cache SET
+                ds_role_id='', ds_role_name='', ds_role_avatar='',
+                recharge_amount=-1.0, recharge_updated_at=0.0, updated_at=?
+            WHERE qq_id=?
+            """,
+            (now, qq_id),
+        )
+        conn.execute(
+            "DELETE FROM user_profile_cache WHERE qq_id=? AND regional_updated_at<=0 AND recharge_amount<0 AND role_name=''",
+            (qq_id,),
+        )
+
+    def clear_profile_mini(self, qq_id: int) -> None:
+        with self._lock, self._connect() as conn:
+            self._clear_profile_mini_locked(conn, qq_id)
+
+    def clear_profile_dashen(self, qq_id: int) -> None:
+        with self._lock, self._connect() as conn:
+            self._clear_profile_dashen_locked(conn, qq_id)
+
+    def upsert_profile_mini(
+        self,
+        qq_id: int,
+        *,
+        role_id: str,
+        role_name: str,
+        role_avatar: str,
+        school_name: str,
+        club_name: str,
+        liupai_label: str,
+        icon1_url: str,
+        icon2_url: str,
+        goose_raw: int,
+        fashion_score: int,
+        fashion_name: str,
+        explore_score: int,
+        regional_updated_at: float,
+    ) -> None:
+        """写入小程序渠道公共画像字段，绝不覆盖网易大神字段。"""
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_profile_cache (
+                    qq_id, role_id, role_name, role_avatar,
+                    school_name, club_name, liupai_label, icon1_url, icon2_url,
+                    goose_raw, fashion_score, fashion_name, explore_score,
+                    regional_updated_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(qq_id) DO UPDATE SET
+                    role_id=excluded.role_id,
+                    role_name=excluded.role_name,
+                    role_avatar=excluded.role_avatar,
+                    school_name=excluded.school_name,
+                    club_name=excluded.club_name,
+                    liupai_label=excluded.liupai_label,
+                    icon1_url=excluded.icon1_url,
+                    icon2_url=excluded.icon2_url,
+                    goose_raw=excluded.goose_raw,
+                    fashion_score=excluded.fashion_score,
+                    fashion_name=excluded.fashion_name,
+                    explore_score=excluded.explore_score,
+                    regional_updated_at=excluded.regional_updated_at,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    int(qq_id),
+                    role_id,
+                    role_name,
+                    role_avatar,
+                    school_name,
+                    club_name,
+                    liupai_label,
+                    icon1_url,
+                    icon2_url,
+                    int(goose_raw),
+                    int(fashion_score),
+                    fashion_name,
+                    int(explore_score),
+                    float(regional_updated_at),
+                    now,
+                ),
+            )
+
+    def upsert_profile_graduation(
+        self,
+        qq_id: int,
+        *,
+        grad_pct: float,
+        grad_grade: str,
+        grad_liupai: str,
+        grad_model_ver: str,
+        grad_source_ts: float,
+    ) -> None:
+        """写入小程序毕业率计算摘要，绝不覆盖网易大神字段。"""
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_profile_cache (
+                    qq_id, grad_pct, grad_grade, grad_liupai, grad_model_ver, grad_source_ts, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(qq_id) DO UPDATE SET
+                    grad_pct=excluded.grad_pct,
+                    grad_grade=excluded.grad_grade,
+                    grad_liupai=excluded.grad_liupai,
+                    grad_model_ver=excluded.grad_model_ver,
+                    grad_source_ts=excluded.grad_source_ts,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    int(qq_id),
+                    float(grad_pct),
+                    grad_grade,
+                    grad_liupai,
+                    grad_model_ver,
+                    float(grad_source_ts),
+                    now,
+                ),
+            )
+
+    def upsert_profile_dashen_recharge(
+        self,
+        qq_id: int,
+        *,
+        ds_role_id: str,
+        ds_role_name: str,
+        ds_role_avatar: str,
+        recharge_amount: float,
+        recharge_updated_at: float,
+    ) -> None:
+        """写入网易大神累充公共画像字段，绝不覆盖小程序字段。"""
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_profile_cache (
+                    qq_id, ds_role_id, ds_role_name, ds_role_avatar,
+                    recharge_amount, recharge_updated_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(qq_id) DO UPDATE SET
+                    ds_role_id=excluded.ds_role_id,
+                    ds_role_name=excluded.ds_role_name,
+                    ds_role_avatar=excluded.ds_role_avatar,
+                    recharge_amount=excluded.recharge_amount,
+                    recharge_updated_at=excluded.recharge_updated_at,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    int(qq_id),
+                    ds_role_id,
+                    ds_role_name,
+                    ds_role_avatar,
+                    float(recharge_amount),
+                    float(recharge_updated_at),
+                    now,
+                ),
+            )
+
+    def get_profile_cache(self, qq_id: int) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM user_profile_cache WHERE qq_id = ?", (int(qq_id),)).fetchone()
+            return dict(row) if row else None
+
+    def list_profile_caches(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM user_profile_cache").fetchall()
+            return [dict(r) for r in rows]
 
 
 db = Database()

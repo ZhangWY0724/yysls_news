@@ -845,10 +845,22 @@ class DashenApiClient:
                         data: dict[str, Any] = {
                             "amount_text": amount_text,
                             "raw_text": plain,
+                            "role_id": cur_binding.role_id,
                             "role_name": cur_binding.role_name,
+                            "role_avatar": cur_binding.role_avatar,
                             "server_id": cur_binding.server_id,
                         }
                         ts = db.set_cache(cur_binding.qq_id, "ds_recharge", data)
+                        # 顺手沉淀到公共画像缓存（仅更新网易大神累充字段，与小程序严格隔离）
+                        from app.profile_cache import sync_from_recharge
+                        sync_from_recharge(
+                            cur_binding.qq_id,
+                            data,
+                            ts,
+                            fallback_role_id=cur_binding.role_id,
+                            fallback_role_name=cur_binding.role_name,
+                            fallback_role_avatar=cur_binding.role_avatar,
+                        )
                         return data, False, ts
                     if status in ("error", "failed", "fail"):
                         raise DashenApiError("官方累计充值查询返回失败状态，请稍后重试")

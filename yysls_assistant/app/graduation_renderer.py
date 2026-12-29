@@ -143,6 +143,9 @@ async def render_graduation_card(
     await game_configs.ensure_fresh()
 
     report = await asyncio.to_thread(evaluate_graduation, data)
+    if out_path_override is None and fetched_at > 0:
+        from app.profile_cache import sync_from_graduation
+        sync_from_graduation(qq_id, report, fetched_at)
 
     out_path = out_path_override or (RENDERS_DIR / f"grad_{qq_id}.png")
     cache_key = (

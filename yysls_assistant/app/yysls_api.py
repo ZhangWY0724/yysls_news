@@ -108,6 +108,15 @@ class YyslsApiClient:
             last_tili=int(merge1.get("tiliVal") or 0),
             last_sync_at=datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S"),
         )
+        # 顺手沉淀到公共画像缓存（仅更新小程序渠道字段）
+        from app.profile_cache import sync_from_regional
+        sync_from_regional(
+            binding.qq_id,
+            data,
+            ts,
+            fallback_role_name=binding.role_name,
+            fallback_role_avatar=binding.role_avatar,
+        )
         return data, False, ts
 
     async def get_exploration_data(
