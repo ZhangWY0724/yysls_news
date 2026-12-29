@@ -35,6 +35,28 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 
+
+class _QuietPollingAccessFilter(logging.Filter):
+    """过滤 WebUI 高频轮询的正常访问日志，保留错误响应与其它请求。"""
+
+    _QUIET_PATHS = ("/api/status", "/api/logs")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 5:
+            try:
+                method = str(args[1])
+                path = str(args[2]).split("?", 1)[0]
+                status = int(args[4])
+            except (TypeError, ValueError):
+                return True
+            if method == "GET" and status in (200, 304) and path in self._QUIET_PATHS:
+                return False
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietPollingAccessFilter())
+
 WEB_DIR = BASE_DIR / "web"
 
 
