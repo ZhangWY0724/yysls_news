@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from typing import Any, Literal
@@ -11,13 +12,12 @@ from pydantic import BaseModel
 
 from app.baiye_renderer import render_baiye_card
 from app.club_report_renderer import render_club_week_report_card
-from app.commands import bind_token_for_qq, handle_onebot_message
+from app.commands import handle_onebot_message
 from app.config import (
     BASE_DIR,
     RENDERS_DIR,
     AssistantConfig,
     OneBotConfig,
-    ReminderConfig,
     config_store,
     ensure_dirs,
 )
@@ -30,14 +30,12 @@ from app.graduation_renderer import render_graduation_card
 from app.help_renderer import render_help_menu_card
 from app.onebot_client import onebot_client
 from app.profile_cache import sync_from_graduation, warmup_missing_dashen_profiles
-from app.reminder import reminder_scheduler
 from app.renderer import (
     render_equip_attr_card,
     render_explore_card,
     render_goose_card,
     render_role_card,
 )
-from app.yysls_api import yysls_api
 from app.zhige_renderer import render_dashen_zhige_summary_card
 
 logging.basicConfig(
@@ -85,17 +83,14 @@ async def lifespan(_: FastAPI):
             onebot_client.log("WARN", f"[官网字典] 启动初始化失败: {exc}")
 
     onebot_client.start()
-    # 启动后后台低速错峰补齐存量网易大神用户的五榜缓存（造诣/风华/探索/毕业/累充）
     warmup_task = asyncio.create_task(warmup_missing_dashen_profiles(), name="ds-profile-warmup")
-    # 已全面切换至网易大神通道，心力/体力定时巡检默认不再启动（保留 app/reminder.py 源码资产）
     yield
     if not warmup_task.done():
         warmup_task.cancel()
-    await reminder_scheduler.stop()
     await onebot_client.stop()
 
 
-app = FastAPI(title="燕云十六声小助手 (SnowLuma OneBot v11)", lifespan=lifespan)
+app = FastAPI(title="燕云十六声小助手 (网易大神直连版 · SnowLuma OneBot v11)", lifespan=lifespan)
 
 ensure_dirs()
 app.mount("/renders", StaticFiles(directory=str(RENDERS_DIR)), name="renders")
@@ -104,20 +99,6 @@ app.mount("/renders", StaticFiles(directory=str(RENDERS_DIR)), name="renders")
 class UpdateSettingsReq(BaseModel):
     cache_ttl_minutes: int | None = None
     onebot: OneBotConfig | None = None
-    reminder: ReminderConfig | None = None
-
-
-class ManualBindReq(BaseModel):
-    qq_id: int
-    access_token: str
-    notify_mode: Literal["private", "group"] = "private"
-    notify_group_id: int = 0
-
-
-class UpdateBindingReq(BaseModel):
-    remind_enabled: bool | None = None
-    notify_mode: Literal["private", "group"] | None = None
-    notify_group_id: int | None = None
 
 
 class TestSendReq(BaseModel):
@@ -149,10 +130,7 @@ async def api_status() -> dict[str, Any]:
     cfg = config_store.load()
     return {
         "onebot": onebot_client.get_status(),
-        "reminder_running": reminder_scheduler.is_running,
-        "reminder_last_run": reminder_scheduler.last_run_at,
         "game_configs": game_configs.get_summary(),
-        "binding_count": len(db.list_bindings()),
         "dashen_binding_count": len(db.list_dashen_bindings()),
         "config": cfg.model_dump(),
     }
@@ -165,8 +143,6 @@ async def api_update_settings(req: UpdateSettingsReq) -> dict[str, Any]:
         cfg.cache_ttl_minutes = max(1, min(180, req.cache_ttl_minutes))
     if req.onebot is not None:
         cfg.onebot = req.onebot
-    if req.reminder is not None:
-        cfg.reminder = req.reminder
 
     config_store.save(cfg)
     await onebot_client.restart()
@@ -244,86 +220,6 @@ async def api_onebot_groups_whitelist(req: UpdateWhitelistReq) -> dict[str, Any]
     }
 
 
-@app.get("/api/bindings")
-async def api_list_bindings() -> dict[str, Any]:
-    items = [b.to_public_dict() for b in db.list_bindings()]
-    return {"items": items}
-
-
-@app.post("/api/bindings")
-async def api_manual_bind(req: ManualBindReq) -> dict[str, Any]:
-    try:
-        b = await bind_token_for_qq(req.qq_id, req.access_token)
-        if req.notify_mode or req.notify_group_id:
-            b = db.update_binding_fields(
-                req.qq_id,
-                notify_mode=req.notify_mode,
-                notify_group_id=req.notify_group_id,
-            ) or b
-        onebot_client.log("INFO", f"[后台绑定] QQ {req.qq_id} -> {b.role_name} ({b.role_id})")
-        return {"ok": True, "binding": b.to_public_dict()}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@app.patch("/api/bindings/{qq_id}")
-async def api_update_binding(qq_id: int, req: UpdateBindingReq) -> dict[str, Any]:
-    updated = db.update_binding_fields(
-        qq_id,
-        remind_enabled=req.remind_enabled,
-        notify_mode=req.notify_mode,
-        notify_group_id=req.notify_group_id,
-    )
-    if updated is None:
-        raise HTTPException(status_code=404, detail="未找到该 QQ 的绑定记录")
-    return {"ok": True, "binding": updated.to_public_dict()}
-
-
-@app.delete("/api/bindings/{qq_id}")
-async def api_delete_binding(qq_id: int) -> dict[str, Any]:
-    if not db.delete_binding(qq_id):
-        raise HTTPException(status_code=404, detail="未找到该 QQ 的绑定记录")
-    onebot_client.log("INFO", f"[后台解绑] 已移除 QQ {qq_id} 的绑定记录")
-    return {"ok": True}
-
-
-@app.post("/api/bindings/{qq_id}/preview/{kind}")
-async def api_preview_binding(
-    qq_id: int,
-    kind: Literal["role", "equip", "explore", "goose", "graduation"],
-    force: bool = False,
-) -> dict[str, Any]:
-    b = db.get_binding(qq_id)
-    if b is None:
-        raise HTTPException(status_code=404, detail="未找到该 QQ 的绑定记录")
-    try:
-        data, from_cache, ts = await yysls_api.get_regional_data(b, force_refresh=force)
-        if kind == "equip":
-            out = await render_equip_attr_card(data, qq_id, ts)
-        elif kind == "graduation":
-            out, _ = await render_graduation_card(data, qq_id, ts, force=force)
-        elif kind == "explore":
-            exp_data = None
-            try:
-                exp_data, _, ts_e = await yysls_api.get_exploration_data(b, force_refresh=force)
-                ts = max(ts, ts_e)
-            except Exception:
-                pass
-            out = await render_explore_card(data, exp_data, qq_id, ts)
-        elif kind == "goose":
-            g_data, _, ts_g = await yysls_api.get_goose_data(b, force_refresh=force)
-            out = await render_goose_card(data, g_data, qq_id, max(ts, ts_g))
-        else:
-            out = await render_role_card(data, qq_id, ts)
-        return {
-            "ok": True,
-            "image_url": f"/renders/{out.name}",
-            "from_cache": from_cache,
-        }
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
 @app.get("/api/dashen/bindings")
 async def api_list_dashen_bindings() -> dict[str, Any]:
     items = [b.to_public_dict() for b in db.list_dashen_bindings()]
@@ -332,6 +228,7 @@ async def api_list_dashen_bindings() -> dict[str, Any]:
 
 @app.delete("/api/dashen/bindings/{qq_id}")
 async def api_delete_dashen_binding(qq_id: int) -> dict[str, Any]:
+    dashen_api.clear_gmsdk_token_cache(qq_id)
     if not db.delete_dashen_binding(qq_id):
         raise HTTPException(status_code=404, detail="未找到该 QQ 的网易大神绑定记录")
     onebot_client.log("INFO", f"[后台解绑] 已移除 QQ {qq_id} 的网易大神绑定记录")
@@ -471,11 +368,6 @@ async def api_preview_dashen_binding(
         raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@app.post("/api/reminder/run")
-async def api_run_reminder(ignore_quiet: bool = True) -> dict[str, Any]:
-    return await reminder_scheduler.run_once(ignore_quiet=ignore_quiet)
 
 
 @app.post("/api/game-configs/refresh")

@@ -12,7 +12,7 @@ from app.config import BASE_DIR, config_store
 from app.dashen_adapter import build_goose_data_from_bundle
 from app.dashen_api import DashenApiError, DashenAuthExpiredError, dashen_api
 from app.dashen_renderer import render_pve_battle_card, render_pve_list_card
-from app.db import UserBinding, db
+from app.db import db
 from app.graduation_engine import UnsupportedLiupaiError
 from app.graduation_renderer import render_graduation_card
 from app.help_renderer import render_help_menu_card
@@ -32,7 +32,6 @@ from app.renderer import (
     render_role_card,
 )
 from app.top_renderer import render_rank_card, render_top_overview_card
-from app.yysls_api import decode_jwt_meta, yysls_api
 from app.zhige_renderer import (
     render_dashen_zhige_card,
     render_dashen_zhige_summary_card,
@@ -95,36 +94,6 @@ def build_help_text(prefix: str) -> str:
         f"• {prefix}充值  仅限私聊查询累计充值金额\n"
         f"• {prefix}刷新 / {prefix}解绑"
     )
-
-
-async def bind_token_for_qq(qq_id: int, token: str) -> UserBinding:
-    """保留历史小程序 Token 绑定函数以兼容旧工具/脚本调用，线上机器人统一走网易大神扫码绑定。"""
-    token = token.strip()
-    if len(token) < 30 or "." not in token:
-        raise ValueError("Token 格式不正确。")
-
-    user_info = await yysls_api.verify_token_and_get_user(token)
-    role_vo = user_info.get("roleInfoVo") or {}
-    jwt_meta = decode_jwt_meta(token)
-
-    existing = db.get_binding(qq_id)
-    binding = UserBinding(
-        qq_id=qq_id,
-        access_token=token,
-        role_id=str(role_vo.get("roleId") or ""),
-        role_name=str(role_vo.get("roleName") or "无名游侠"),
-        role_avatar=str(role_vo.get("roleAvatar") or ""),
-        auth_id=str(user_info.get("authId") or jwt_meta.get("auth_id") or ""),
-        server_id=str(role_vo.get("serverId") or ""),
-        token_exp_ts=int(jwt_meta.get("exp_ts") or 0),
-        token_expires_at=str(jwt_meta.get("expires_at") or ""),
-        remind_enabled=existing.remind_enabled if existing else True,
-        notify_mode=existing.notify_mode if existing else "private",
-        notify_group_id=existing.notify_group_id if existing else 0,
-    )
-    db.upsert_binding(binding)
-    db.clear_cache(qq_id)
-    return db.get_binding(qq_id) or binding
 
 
 async def handle_onebot_message(event: dict[str, Any]) -> None:

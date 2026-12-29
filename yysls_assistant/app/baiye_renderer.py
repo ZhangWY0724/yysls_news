@@ -101,75 +101,40 @@ def _resolve_liupai_short_from_ids(main_id: Any, sub_id: Any) -> str:
 
 
 def _normalize_club_data(raw: dict[str, Any]) -> dict[str, Any]:
-    """统一标准化网易大神 clubInfo 数据结构（同时兼容旧小程序数据）。"""
-    is_ds = isinstance(raw.get("roster"), list)
+    """标准化网易大神 clubInfo 数据结构。"""
     club_name = str(raw.get("clubName") or "未知百业").strip()
-    club_number = str(raw.get("clubNumber") or raw.get("clubNumberId") or "-").strip()
-    club_level = _parse_int(raw.get("clubLevel") if is_ds else raw.get("level"), 0)
+    club_number = str(raw.get("clubNumber") or "-").strip()
+    club_level = _parse_int(raw.get("clubLevel"), 0)
     club_type = str(raw.get("clubType") or "").strip()
     total_fund = _parse_int(raw.get("totalFund"), 0)
     daily_fund = _parse_int(raw.get("dailyFund"), 0)
     club_liveness = _parse_int(raw.get("liveness"), 0)
     club_fame = _parse_int(raw.get("fame"), 0)
 
-    icon_info = raw.get("clubIcon") or raw.get("iconInfo") or {}
+    icon_info = raw.get("clubIcon") or {}
     flag_text = str(icon_info.get("text") or (club_name[0] if club_name else "业")).strip()[:2]
 
     notice_obj = raw.get("clubNotice") if isinstance(raw.get("clubNotice"), dict) else {}
     notice_msg = str(notice_obj.get("msg") or "").strip()
 
     members: list[dict[str, Any]] = []
-    if is_ds:
-        for item in raw.get("roster") or []:
-            if not isinstance(item, dict):
-                continue
-            post_str = str(item.get("post") or "").strip()
-            members.append(
-                {
-                    "roleId": str(item.get("roleId") or ""),
-                    "nickname": str(item.get("roleName") or "无名游侠"),
-                    "avatarId": item.get("avatarId"),
-                    "post": post_str,
-                    "is_apprentice": post_str == "学徒",
-                    "kf": _parse_int(item.get("gooseNum"), 0),
-                    "liveness": _parse_int(item.get("liveness"), 0),
-                    "kongfuMain": item.get("kongfuMain"),
-                    "kongfuSub": item.get("kongfuSub"),
-                }
-            )
-    else:
-        for item in raw.get("memberList") or []:
-            if not isinstance(item, dict):
-                continue
-            raw_posts = item.get("post") or []
-            pids = {_parse_int(x) for x in raw_posts}
-            custom_map = item.get("customPosts") if isinstance(item.get("customPosts"), dict) else {}
-            if 1 in pids:
-                post_str = "社长"
-            elif 2 in pids:
-                post_str = "副社长"
-            elif 5 in pids:
-                post_str = "指挥"
-            elif custom_map:
-                post_str = str(next(iter(custom_map.values())) or "")
-            elif 4 in pids:
-                post_str = "学徒"
-            else:
-                post_str = "社众"
-            kf_obj = item.get("kongfu") if isinstance(item.get("kongfu"), dict) else {}
-            members.append(
-                {
-                    "roleId": str(item.get("roleId") or ""),
-                    "nickname": str(item.get("nickname") or "无名游侠"),
-                    "avatarId": item.get("roleIcon"),
-                    "post": post_str,
-                    "is_apprentice": (4 in pids),
-                    "kf": _parse_int(item.get("maxXiuweiKungfu"), 0),
-                    "liveness": _parse_int(item.get("liveness"), 0),
-                    "kongfuMain": kf_obj.get("kongfuMain"),
-                    "kongfuSub": kf_obj.get("kongfuSub"),
-                }
-            )
+    for item in raw.get("roster") or []:
+        if not isinstance(item, dict):
+            continue
+        post_str = str(item.get("post") or "").strip()
+        members.append(
+            {
+                "roleId": str(item.get("roleId") or ""),
+                "nickname": str(item.get("roleName") or "无名游侠"),
+                "avatarId": item.get("avatarId"),
+                "post": post_str,
+                "is_apprentice": post_str == "学徒",
+                "kf": _parse_int(item.get("gooseNum"), 0),
+                "liveness": _parse_int(item.get("liveness"), 0),
+                "kongfuMain": item.get("kongfuMain"),
+                "kongfuSub": item.get("kongfuSub"),
+            }
+        )
 
     # 严格按本周活跃度降序排序（同活跃度按造诣降序）
     members.sort(key=lambda m: (m["liveness"], m["kf"]), reverse=True)

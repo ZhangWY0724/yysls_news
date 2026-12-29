@@ -517,7 +517,7 @@
         <section id="page-settings" class="page">
           <div class="tabs">
             <button id="tbtn-onebot" class="tab-btn active" onclick="switchSettingTab('onebot')">SnowLuma (OneBot v11) 接入</button>
-            <button id="tbtn-reminder" class="tab-btn" onclick="switchSettingTab('reminder')">定时提醒与缓存参数</button>
+            <button id="tbtn-reminder" class="tab-btn" onclick="switchSettingTab('reminder')">全局缓存参数</button>
           </div>
 
           <div id="tpane-onebot" class="tab-pane active">
@@ -560,10 +560,6 @@
                     <label for="obInterval">发消息限流间隔（秒）</label>
                     <input id="obInterval" type="number" step="0.5" min="0.5" max="15" value="2.0" />
                   </div>
-                </div>
-                <div class="field">
-                  <label for="obToolHint">抓包工具下载指引（展示在 /教程 第一步，留空则默认提示群文件下载）</label>
-                  <input id="obToolHint" type="text" placeholder="例如：群文件下载 YYSLSTokenHelper.exe 或填写网盘链接" />
                 </div>
                 <button class="btn btn-primary" onclick="saveSettings()">保存并应用连接配置</button>
               </div>
@@ -628,68 +624,14 @@
           <div id="tpane-reminder" class="tab-pane">
             <div class="card">
               <div class="card-head">
-                <h3>缓存时长与心力/体力定时提醒参数</h3>
+                <h3>接口本地缓存时长</h3>
               </div>
-              <label class="checkbox-row">
-                <input id="remEnabled" type="checkbox" checked />
-                <span>启用后台定时巡检与心力/体力快满主动提醒</span>
-              </label>
-              <div class="form-grid-2">
-                <div class="field">
-                  <label for="cacheTtl">角色接口本地缓存时长（分钟，推荐 30）</label>
-                  <input id="cacheTtl" type="number" min="1" max="180" value="30" />
-                </div>
-                <div class="field">
-                  <label>定时巡检随机区间（分钟，推荐 30 ~ 60）</label>
-                  <div class="row">
-                    <input id="remInterval" type="number" min="5" max="240" value="30" />
-                    <span>至</span>
-                    <input id="remIntervalMax" type="number" min="5" max="360" value="60" />
-                    <span>分钟</span>
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="remXinliTh">心力提醒阈值（满值 600，建议 540）</label>
-                  <input id="remXinliTh" type="number" min="100" max="600" value="540" />
-                </div>
-                <div class="field">
-                  <label for="remTiliTh">体力提醒阈值（满值 2500，建议 2200）</label>
-                  <input id="remTiliTh" type="number" min="200" max="2500" value="2200" />
-                </div>
-                <div class="field">
-                  <label for="remXinliRate">心力恢复速度（分钟 / 1点，游戏默认 9）</label>
-                  <input id="remXinliRate" type="number" step="0.5" min="1" max="60" value="9" />
-                </div>
-                <div class="field">
-                  <label>体力每日定时恢复（游戏默认每天 5 点恢复 450 点）</label>
-                  <div class="row">
-                    <span>每天</span>
-                    <input id="remTiliResetHour" type="number" min="0" max="23" value="5" style="max-width:78px;" />
-                    <span>点 恢复</span>
-                    <input id="remTiliDaily" type="number" min="50" max="2500" value="450" style="max-width:110px;" />
-                    <span>点</span>
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="remTokenDays">Token 到期提前提醒（天）</label>
-                  <input id="remTokenDays" type="number" min="1" max="30" value="3" />
-                </div>
-                <div class="field">
-                  <label>免打扰时段（小时，0~23）</label>
-                  <div class="row">
-                    <label class="checkbox-row" style="margin:0;white-space:nowrap;">
-                      <input id="remQuietEn" type="checkbox" checked />
-                      <span>开启</span>
-                    </label>
-                    <input id="remQuietStart" type="number" min="0" max="23" value="0" />
-                    <span>至</span>
-                    <input id="remQuietEnd" type="number" min="0" max="23" value="7" />
-                  </div>
-                </div>
+              <div class="field" style="max-width:360px;">
+                <label for="cacheTtl">角色与百业接口本地缓存时长（分钟，推荐 30）</label>
+                <input id="cacheTtl" type="number" min="1" max="180" value="30" />
               </div>
               <div class="row">
-                <button class="btn btn-primary" onclick="saveSettings()">保存提醒与缓存配置</button>
-                <button class="btn btn-blue" onclick="runReminderNow()">立即执行一次巡检</button>
+                <button class="btn btn-primary" onclick="saveSettings()">保存缓存配置</button>
               </div>
             </div>
           </div>
@@ -770,7 +712,7 @@
       document.getElementById("page-" + page)?.classList.add("active");
       document.querySelector(`.nav-item[data-page="${page}"]`)?.classList.add("active");
       document.getElementById("pageTitle").textContent = PAGE_TITLES[page] || "";
-      if (page === "bindings") loadBindings();
+      if (page === "bindings") loadDashenBindings();
       if (page === "system") loadLogs();
     }
 
@@ -838,27 +780,13 @@
         document.getElementById("obToken").value = obc.access_token || "";
         document.getElementById("obPrefix").value = obc.command_prefix || "/";
         document.getElementById("obInterval").value = obc.send_interval_sec ?? 2.0;
-        document.getElementById("obToolHint").value = obc.token_tool_download_hint || "";
         if (!groupState.dirty) {
           document.getElementById("obRequireWhitelist").checked = obc.require_group_whitelist !== false;
           groupState.selected = new Set((obc.allowed_groups || []).map(Number).filter(x => x > 0));
           renderGroupList();
         }
 
-        const rc = cfg.reminder || {};
         document.getElementById("cacheTtl").value = cfg.cache_ttl_minutes ?? 30;
-        document.getElementById("remEnabled").checked = !!rc.enabled;
-        document.getElementById("remInterval").value = rc.poll_interval_minutes ?? 30;
-        document.getElementById("remIntervalMax").value = rc.poll_interval_max_minutes ?? 60;
-        document.getElementById("remXinliTh").value = rc.xinli_threshold ?? 540;
-        document.getElementById("remTiliTh").value = rc.tili_threshold ?? 2200;
-        document.getElementById("remXinliRate").value = rc.xinli_minutes_per_point ?? 9;
-        document.getElementById("remTiliDaily").value = rc.tili_daily_recover ?? 450;
-        document.getElementById("remTiliResetHour").value = rc.tili_reset_hour ?? 5;
-        document.getElementById("remTokenDays").value = rc.token_expire_warn_days ?? 3;
-        document.getElementById("remQuietEn").checked = !!rc.quiet_enabled;
-        document.getElementById("remQuietStart").value = rc.quiet_start_hour ?? 0;
-        document.getElementById("remQuietEnd").value = rc.quiet_end_hour ?? 7;
       } catch (e) {
         showToast("加载状态失败: " + e.message);
       }
@@ -1048,23 +976,8 @@
           access_token: document.getElementById("obToken").value.trim(),
           command_prefix: document.getElementById("obPrefix").value.trim() || "/",
           send_interval_sec: parseFloat(document.getElementById("obInterval").value) || 2.0,
-          token_tool_download_hint: document.getElementById("obToolHint").value.trim(),
           require_group_whitelist: document.getElementById("obRequireWhitelist").checked,
           allowed_groups: allowedGroups,
-        },
-        reminder: {
-          enabled: document.getElementById("remEnabled").checked,
-          poll_interval_minutes: parseInt(document.getElementById("remInterval").value, 10) || 30,
-          poll_interval_max_minutes: parseInt(document.getElementById("remIntervalMax").value, 10) || 60,
-          xinli_threshold: parseInt(document.getElementById("remXinliTh").value, 10) || 540,
-          tili_threshold: parseInt(document.getElementById("remTiliTh").value, 10) || 2200,
-          xinli_minutes_per_point: parseFloat(document.getElementById("remXinliRate").value) || 9.0,
-          tili_daily_recover: parseInt(document.getElementById("remTiliDaily").value, 10) || 450,
-          tili_reset_hour: isNaN(parseInt(document.getElementById("remTiliResetHour").value, 10)) ? 5 : parseInt(document.getElementById("remTiliResetHour").value, 10),
-          token_expire_warn_days: parseInt(document.getElementById("remTokenDays").value, 10) || 3,
-          quiet_enabled: document.getElementById("remQuietEn").checked,
-          quiet_start_hour: parseInt(document.getElementById("remQuietStart").value, 10) || 0,
-          quiet_end_hour: parseInt(document.getElementById("remQuietEnd").value, 10) || 7,
         },
       };
       try {
@@ -1280,7 +1193,6 @@
 
     loadStatus();
     loadGroups();
-    loadBindings();
     loadDashenBindings();
     loadLogs();
     setInterval(() => { loadStatus(); loadLogs(); }, 15000);

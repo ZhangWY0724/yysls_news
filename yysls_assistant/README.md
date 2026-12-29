@@ -20,7 +20,7 @@
   - `/充值` `/累计充值`：仅限私聊查询当前角色累计充值金额。
 - **全宽管理后台 WebUI**（默认端口 `8766`）：网易大神绑定管理、全套 12 类长图一键预览、SnowLuma 连接与群白名单可视化勾选、官网字典表刷新与实时脱敏日志。
 
-> 注：历史微信小程序接口文档（`docs/yysls_role_api.md`、`docs/yysls_zhige_api.md`）及相关代码/工具（`app/yysls_api.py`、`app/reminder.py`、`token_tool/` 等）仍完整留存在仓库中作为归档资产。
+> 注：本分支（`dashen`）已将小程序旧库表、接口调用、定时提醒与抓包工具彻底剥离，仅保留 `docs/yysls_role_api.md` 与 `docs/yysls_zhige_api.md` 两份历史接口清单文档作为归档参考；未绑定大神的用户将直接引导私聊 `/扫码绑定`。
 
 ## 快速启动
 
