@@ -177,11 +177,12 @@ def sync_from_regional(
 
 
 def sync_from_graduation(qq_id: int, report: Any, source_ts: float) -> None:
-    """将毕业率计算结果沉淀到公共画像缓存（不触碰网易大神字段）。"""
+    """将毕业率与期望 DPS 计算结果沉淀到公共画像缓存。"""
     try:
         db.upsert_profile_graduation(
             int(qq_id),
             grad_pct=float(report.current_grad_pct),
+            grad_adps=float(getattr(report, "current_adps", 0.0) or 0.0),
             grad_grade=str(report.grade_code or ""),
             grad_liupai=str(report.liupai_full_name or ""),
             grad_model_ver=get_grad_model_version_tag(),
@@ -253,7 +254,10 @@ def _backfill_sync_worker(*, compute_grad: bool = True) -> dict[str, int]:
         if compute_grad:
             cur_g_ver = str((cur or {}).get("grad_model_ver") or "")
             cur_g_ts = float((cur or {}).get("grad_source_ts") or 0.0)
-            if cur_g_ver != grad_ver or cur_g_ts < ts:
+            cur_g_pct = float((cur or {}).get("grad_pct") if (cur or {}).get("grad_pct") is not None else -1.0)
+            cur_g_adps = float((cur or {}).get("grad_adps") or 0.0)
+            need_grad = cur_g_ver != grad_ver or cur_g_ts < ts or (cur_g_pct >= 0 and cur_g_adps <= 0)
+            if need_grad:
                 try:
                     report = evaluate_graduation(payload)
                     sync_from_graduation(ds_b.qq_id, report, ts)
@@ -425,6 +429,7 @@ def _format_profile_row(row: dict[str, Any], dimension: str) -> dict[str, Any]:
         "fashion_name": str(row.get("fashion_name") or ""),
         "explore_score": explore_score,
         "grad_pct": grad_pct,
+        "grad_adps": float(row.get("grad_adps") or 0.0),
         "grad_grade": str(row.get("grad_grade") or ""),
         "grad_liupai": str(row.get("grad_liupai") or ""),
         "recharge_sort": recharge_amount,  # 仅用于排序与生成指纹哈希，渲染层严禁直接展示

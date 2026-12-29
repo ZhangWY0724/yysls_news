@@ -149,6 +149,7 @@ class Database:
                     fashion_name TEXT DEFAULT '',
                     explore_score INTEGER DEFAULT 0,
                     grad_pct REAL DEFAULT -1.0,
+                    grad_adps REAL DEFAULT 0.0,
                     grad_grade TEXT DEFAULT '',
                     grad_liupai TEXT DEFAULT '',
                     grad_model_ver TEXT DEFAULT '',
@@ -165,6 +166,10 @@ class Database:
                 );
                 """
             )
+            # 存量老库自动无损补充 grad_adps 列
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(user_profile_cache)").fetchall()}
+            if "grad_adps" not in cols:
+                conn.execute("ALTER TABLE user_profile_cache ADD COLUMN grad_adps REAL DEFAULT 0.0")
 
     @staticmethod
     def _row_to_binding(row: sqlite3.Row) -> UserBinding:
@@ -509,7 +514,7 @@ class Database:
                 school_name='', club_name='', liupai_label='',
                 icon1_url='', icon2_url='',
                 goose_raw=0, fashion_score=0, fashion_name='', explore_score=0,
-                grad_pct=-1.0, grad_grade='', grad_liupai='', grad_model_ver='', grad_source_ts=0.0,
+                grad_pct=-1.0, grad_adps=0.0, grad_grade='', grad_liupai='', grad_model_ver='', grad_source_ts=0.0,
                 regional_updated_at=0.0, updated_at=?
             WHERE qq_id=?
             """,
@@ -614,21 +619,23 @@ class Database:
         qq_id: int,
         *,
         grad_pct: float,
+        grad_adps: float = 0.0,
         grad_grade: str,
         grad_liupai: str,
         grad_model_ver: str,
         grad_source_ts: float,
     ) -> None:
-        """写入小程序毕业率计算摘要，绝不覆盖网易大神字段。"""
+        """写入毕业率与期望 DPS 摘要。"""
         now = time.time()
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO user_profile_cache (
-                    qq_id, grad_pct, grad_grade, grad_liupai, grad_model_ver, grad_source_ts, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    qq_id, grad_pct, grad_adps, grad_grade, grad_liupai, grad_model_ver, grad_source_ts, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(qq_id) DO UPDATE SET
                     grad_pct=excluded.grad_pct,
+                    grad_adps=excluded.grad_adps,
                     grad_grade=excluded.grad_grade,
                     grad_liupai=excluded.grad_liupai,
                     grad_model_ver=excluded.grad_model_ver,
@@ -638,6 +645,7 @@ class Database:
                 (
                     int(qq_id),
                     float(grad_pct),
+                    float(grad_adps),
                     grad_grade,
                     grad_liupai,
                     grad_model_ver,

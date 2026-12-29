@@ -56,7 +56,7 @@ def _entry_sig(dim: str, item: dict[str, Any]) -> str:
     elif dim == "explore":
         val = str(item.get("explore_score") or 0)
     elif dim == "graduation":
-        val = f"{float(item.get('grad_pct') or 0):.2f}:{item.get('grad_grade')}:{item.get('grad_liupai')}"
+        val = f"{float(item.get('grad_pct') or 0):.2f}:{int(round(float(item.get('grad_adps') or 0)))}:{item.get('grad_grade')}:{item.get('grad_liupai')}"
     else:
         val = f"{item.get('recharge_sort')}:{item.get('recharge_masked')}"
     return f"{item.get('qq_id')}:{val}:{item.get('role_name')}:{item.get('club_name')}:{item.get('avatar_url')}"
@@ -342,7 +342,7 @@ async def render_rank_card(
 
     sig_src = "|".join(_entry_sig(dimension, it) for it in entries)
     sig_hash = hashlib.md5(sig_src.encode("utf-8")).hexdigest()[:16]
-    cache_key = f"{RENDER_CACHE_VER}|rank_v2|{dimension}|{requester_qq}|{sig_hash}"
+    cache_key = f"{RENDER_CACHE_VER}|rank_v3|{dimension}|{requester_qq}|{sig_hash}"
     if not force:
         cached = _render_cache.get(out_path, cache_key)
         if cached is not None:
@@ -413,7 +413,11 @@ async def render_rank_card(
     }.get(dimension, "信息")
     draw.text((PAD + 22, y + 14), "排名", font=hf, fill=TEXT_MUTED)
     draw.text((PAD + 84, y + 14), "游侠 / 百业", font=hf, fill=TEXT_MUTED)
-    if col_mid_lbl:
+    if dimension == "graduation":
+        draw.text((PAD + 362, y + 14), col_mid_lbl, font=hf, fill=TEXT_MUTED)
+        dps_h = "期望DPS"
+        draw.text((CARD_W - PAD - 134 - _tw(dps_h, hf), y + 14), dps_h, font=hf, fill=TEXT_MUTED)
+    elif col_mid_lbl:
         draw.text((PAD + 418, y + 14), col_mid_lbl, font=hf, fill=TEXT_MUTED)
     draw.text((CARD_W - PAD - 22 - _tw(meta["col_label"], hf), y + 14), meta["col_label"], font=hf, fill=TEXT_MUTED)
     draw.line([(PAD + 16, y + list_head_h), (CARD_W - PAD - 16, y + list_head_h)], fill=(234, 229, 220, 255), width=1)
@@ -463,7 +467,7 @@ async def render_rank_card(
             draw.rounded_rectangle([(av_x, av_y), (av_x + av_s, av_y + av_s)], radius=9, fill=(210, 206, 198, 255))
 
         name_x = av_x + av_s + 12
-        name_max_w = 270
+        name_max_w = 216 if dimension == "graduation" else 270
         nf = fonts.get(17, bold=True)
         rname = _trunc(str(item.get("role_name") or "无名游侠"), nf, name_max_w)
         draw.text((name_x, row_y + 13), rname, font=nf, fill=TEXT_DARK)
@@ -492,6 +496,21 @@ async def render_rank_card(
             lp_y = row_y + (row_h - 26) // 2
             draw.rounded_rectangle([(lp_x, lp_y), (lp_x + lp_w, lp_y + 26)], radius=13, fill=(244, 237, 224, 255))
             draw.text((lp_x + 8, lp_y + 4), lp_s, font=lpf, fill=TEXT_GOLD_DARK)
+        elif dimension == "graduation":
+            pill_info = _badge_pill_text(dimension, item)
+            if pill_info is not None:
+                p_txt, p_bg, p_fg = pill_info
+                lpf = fonts.get(13, bold=True)
+                p_s = _trunc(p_txt, lpf, 132)
+                p_w = int(_tw(p_s, lpf)) + 16
+                p_x = PAD + 362
+                p_y = row_y + (row_h - 28) // 2
+                draw.rounded_rectangle([(p_x, p_y), (p_x + p_w, p_y + 28)], radius=14, fill=(*p_bg, 255))
+                draw.text((p_x + 8, p_y + 5), p_s, font=lpf, fill=p_fg)
+            adps_val = float(item.get("grad_adps") or 0.0)
+            adps_txt = f"{adps_val:,.0f}" if adps_val > 0 else "--"
+            df_adps = fonts.get(17, bold=True)
+            draw.text((CARD_W - PAD - 134 - _tw(adps_txt, df_adps), row_y + 24), adps_txt, font=df_adps, fill=TEXT_DARK if adps_val > 0 else TEXT_MUTED)
         else:
             pill_info = _badge_pill_text(dimension, item)
             if pill_info is not None:
@@ -548,11 +567,11 @@ async def render_rank_card(
     else:
         draw.text((PAD + 24, y + 26), "我的当前排名：尚未上榜", font=fonts.get(18, bold=True), fill=TEXT_DARK)
         if dimension == "recharge":
-            tip = "累计充值来自网易大神，请私聊发送 /扫码绑定 后再查询一次 /充值 即可上榜。"
+            tip = "累计充值来自网易大神，请私聊发送 /扫码绑定 后等待自动同步或查询一次 /充值 即可上榜。"
         elif dimension == "graduation":
-            tip = "请先私聊 /绑定 并发送一次 /毕业率 同步（或等待支持你的流派模型）。"
+            tip = "请先私聊 /扫码绑定 并同步一次角色数据（需为已支持的 13 大流派之一）。"
         else:
-            tip = "你尚未绑定角色或暂无数据快照，私聊机器人发送 /绑定 或 /教程 即可加入排行！"
+            tip = "你尚未绑定角色或暂无数据快照，私聊机器人发送 /扫码绑定 即可加入排行！"
         draw.text((PAD + 24, y + 58), tip, font=fonts.get(13, bold=False), fill=TEXT_SUB)
 
     ts_str = datetime.fromtimestamp(generated_at).strftime("%Y-%m-%d %H:%M") if generated_at else datetime.now().strftime("%Y-%m-%d %H:%M")
